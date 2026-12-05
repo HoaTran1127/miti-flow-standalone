@@ -3178,6 +3178,19 @@ namespace MitPin
             answer["keyAgoMs"] = realKeyTick == 0 ? -1 : unchecked(Environment.TickCount - realKeyTick);
             return answer;
         }
+        // [MUSE-STALL-FIX] Do lai o Telex o luong nen: lenh stdin tra ngay, khong giu hook/vong lenh.
+        // MOT lan treo duy nhat (cung nhu UiaCall theo tag): lan sau chua xong thi bo qua, khong chong luong.
+        static int scopeRefreshBusy;
+        static void ScopeRefreshAsync()
+        {
+            if (System.Threading.Interlocked.CompareExchange(ref scopeRefreshBusy, 1, 0) != 0) return;
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                try { RefreshLocalScope(); }
+                catch { }
+                finally { System.Threading.Volatile.Write(ref scopeRefreshBusy, 0); }
+            });
+        }
         static Dictionary<string, object> LocalKeyboardRaw(string command)
         {
             var answer = new Dictionary<string, object> { { "ok", false }, { "lang", (int)ForegroundLanguage() } };
@@ -3198,7 +3211,11 @@ namespace MitPin
                 localLayoutPending = ForegroundLanguage() != 0x0409;
                 localLayoutRetry = 0;
             }
-            RefreshLocalScope();
+            // [MUSE-STALL-FIX] Chi "typingkeyboardobserve" (backend poll ~250 ms-2 s, tran lenh 1500 ms) khong do
+            // UIA tai cho: Focused()+scope toi 2x1000 ms -> `pin cmd timeout typingkeyboardobserve 1500 ms` +
+            // `typing scope uia-timeout` lap lai. Do lai o nen (ScopeRefreshAsync, chi mot lan treo), lenh tra ngay.
+            if (command == "typingkeyboardobserve") ScopeRefreshAsync();
+            else RefreshLocalScope();
             answer["ok"] = localTypingEnabled;
             answer["lang"] = (int)ForegroundLanguage();
             return ScopeNote(answer);
@@ -4159,6 +4176,40 @@ namespace MitPin
             reason = "planned"; foundAt = pick;
             return true;
         }
+        // [MUSE-STALL-FIX] Phan loai chu doc lai sau khi da go/dan (thuan chuoi, test duoc). Chi hai nhan
+        // dau "exact"/"loose" moi duoc coi la DA THAY. "unchanged" = o van y nguyen ban truoc khi ghi
+        // (paste chua toi — co the App xu ly muon) va "changed" = chu khac han (DAN SAI, phai tu choi).
+        // DraftLoose chi noi long khoang trang/xuong dong; khong bao gio noi rang mot chu khac la "da thay".
+        static string ManualKey(string text)
+        {
+            if (text == null) return "";
+            return text.Replace("\r\n", "\n").Replace('\r', '\n').Replace('\u2028', '\n').Replace('\u2029', '\n')
+                .Replace('\u00a0', ' ').Replace("\u200b", "").Replace("\ufeff", "").TrimEnd('\n', ' ');
+        }
+        static string ManualLoose(string text)
+        {
+            // Bo moi khac biet khoang trang/xuong dong (ke ca ' ' <-> '\n' giua tu): chi so cac TU theo
+            // dung thu tu. Mot ky tu khac that (chr) van lam chuoi khac -> "changed", khong bao gio nhan nham.
+            if (text == null) return "";
+            var parts = new List<string>();
+            var cur = new System.Text.StringBuilder();
+            foreach (char ch in ManualKey(text))
+            {
+                if (char.IsWhiteSpace(ch)) { if (cur.Length > 0) { parts.Add(cur.ToString()); cur.Length = 0; } }
+                else cur.Append(ch);
+            }
+            if (cur.Length > 0) parts.Add(cur.ToString());
+            return string.Join(" ", parts);
+        }
+        static string VerifyKind(string actual, string expected, string before)
+        {
+            if (actual == null || expected == null) return "unknown";
+            string a = ManualKey(actual), e = ManualKey(expected);
+            if (a == e) return "exact";
+            if (before != null && a == ManualKey(before)) return "unchanged";
+            if (ManualLoose(actual) == ManualLoose(expected)) return "loose";
+            return "changed";
+        }
         // <<< MANUAL_SEGMENT
         // Baselines per field (committed only when the backend reports applied / no-change / same) and the
         // candidate of each pending request (dropped with typingclearfield).
@@ -4211,6 +4262,7 @@ namespace MitPin
         {
             return FieldLines(text).Replace('\u00a0', ' ').Replace("\u200b", "").Replace("\ufeff", "").TrimEnd('\n', ' ');
         }
+        // (So sanh "da thay" rong hon DraftKey nam trong khoi MANUAL_SEGMENT: ManualKey/ManualLoose/VerifyKind.)
 
         // Content-free description of where two drafts diverge, for the backend log.
         static string DraftDiff(string before, string after)
@@ -5244,6 +5296,8 @@ namespace MitPin
             if (document.GetText(ManualFieldLimit + 1) != current.value) return result;
             int caretAfter = ShiftCaret(CaretOffset(textPattern), coreStart, oldLen, newCore.Length);
             var breaks = new char[] { '\r', '\n', '\u2028', '\u2029' };
+            // [MUSE-STALL-FIX] Paste co the den muon (Chromium ban): ghi nhan de mo rong cua so xac nhan o duoi.
+            bool delayed = false;
             if (oldCore.IndexOfAny(breaks) >= 0 || newCore.IndexOfAny(breaks) >= 0)
             {
                 var copy = new InlineTarget { top = anchor.top, focus = anchor.focus, rid = anchor.rid, value = current.value };
@@ -5287,15 +5341,41 @@ namespace MitPin
                 {
                     string clipInfo; long pasteMs;
                     string pr = FastPaste(new IntPtr(anchor.top), new IntPtr(anchor.focus), newCore, out clipInfo, out pasteMs);
-                    if (pr == "pasted" || pr == "unconsumed" || pr == "hung") typed = true;
+                    if (pr == "pasted") typed = true;
+                    else if (pr == "unconsumed" || pr == "hung") { typed = true; delayed = true; }
                 }
-                if (!typed && !SendUnicode(newCore)) return result;
+                if (!typed)
+                {
+                    // [MUSE-STALL-FIX] Chua dan duoc (FastPaste skipped/khong gui phim): App/Chromium co the lam
+                    // mat vung chon khi ghi clipboard. Kiem lai va chon lai dung doan truoc khi go; chon lai
+                    // van khong dung -> tu choi, khong go sai cho (truoc day go thang vao caret, lam lech chu).
+                    var reselect = SelOf(textPattern);
+                    bool still = reselect.Length == 1 && TypingSelectionMatches(reselect[0], range, textPattern.DocumentRange, oldCore);
+                    if (!still)
+                    {
+                        range.Select();
+                        for (int attempt = 0; attempt < 6 && !still; attempt++)
+                        {
+                            if (!FieldStillFocused(anchor) || ModsDown()) break;
+                            var again = SelOf(textPattern);
+                            still = again.Length == 1 && TypingSelectionMatches(again[0], range, textPattern.DocumentRange, oldCore);
+                            if (!still) System.Threading.Thread.Sleep(18);
+                        }
+                    }
+                    if (!still) { result["reason"] = "line-selection"; return result; }
+                    if (!SendUnicode(newCore)) return result;
+                }
             }
             result["reason"] = "write-unconfirmed";
             var ack = Stopwatch.StartNew();
-            string want = DraftKey(expected);
-            string lastActual = null;
-            while (ack.ElapsedMilliseconds < 1200 && GetForegroundWindow().ToInt64() == anchor.top)
+            // [MUSE-STALL-FIX] "8/88@5:sp/chr" (log 2026-12-05 07:33): chu doc lai la MOT chuoi khac han,
+            // khong chi lech khoang trang, nen DraftLoose khong cuu duoc. Ba nhan: exact/loose = da thay;
+            // unchanged = o van y nguyen ban truoc (paste chua toi, App xu ly muon); changed = dan sai, tu choi.
+            // Paste "unconsumed"/"hung" (Chromium dang ban) co the dan MUON -> cho cua so rong hon + doc lai settle.
+            int windowMs = delayed ? 2000 : 1200;
+            bool loose = false, settleCheck = false;
+            string lastActual = null, lastKind = null;
+            while (ack.ElapsedMilliseconds < windowMs && GetForegroundWindow().ToInt64() == anchor.top)
             {
                 var observed = Focused();
                 object latest;
@@ -5304,9 +5384,12 @@ namespace MitPin
                 {
                     string actualText = ((TextPattern)latest).DocumentRange.GetText(ManualFieldLimit + 1);
                     lastActual = actualText;
-                    if (actualText != null && DraftKey(actualText) == want)
+                    string kind = VerifyKind(actualText, expected, current.value); lastKind = kind;
+                    if (kind == "exact" || kind == "loose")
                     {
+                        if (kind == "loose" && !settleCheck) { settleCheck = true; loose = true; System.Threading.Thread.Sleep(120); continue; }
                         result["ok"] = true;
+                        if (kind == "loose" || loose) { result["reason"] = "written-loose"; result["diag"] = DraftDiff(actualText, expected); }
                         if (caretAfter >= 0 && FieldStillFocused(anchor) && RestoreCaret((TextPattern)latest, expected, caretAfter))
                             result["caret"] = "restored";
                         break;
@@ -5314,7 +5397,32 @@ namespace MitPin
                 }
                 System.Threading.Thread.Sleep(20);
             }
-            if (!(bool)result["ok"] && lastActual != null) result["diag"] = DraftDiff(lastActual, expected);
+            // [MUSE-STALL-FIX] Doc lai settle: Ctrl+V da gui nhung renderer cua App co the xu ly sau cua so chinh.
+            if (!(bool)result["ok"])
+            {
+                System.Threading.Thread.Sleep(150);
+                var observed = Focused();
+                object latest;
+                if (observed != null && RidOf(observed) == anchor.rid &&
+                    observed.TryGetCurrentPattern(TextPattern.Pattern, out latest))
+                {
+                    string actualText = ((TextPattern)latest).DocumentRange.GetText(ManualFieldLimit + 1);
+                    string kind = VerifyKind(actualText, expected, current.value);
+                    if (kind == "exact" || kind == "loose")
+                    {
+                        result["ok"] = true;
+                        if (kind == "loose") { result["reason"] = "written-loose"; result["diag"] = DraftDiff(actualText, expected); }
+                        if (caretAfter >= 0 && FieldStillFocused(anchor) && RestoreCaret((TextPattern)latest, expected, caretAfter))
+                            result["caret"] = "restored";
+                    }
+                    else { if (actualText != null) lastActual = actualText; lastKind = kind; }
+                }
+            }
+            if (!(bool)result["ok"])
+            {
+                if (lastKind == "unchanged") result["reason"] = "write-not-delivered";
+                if (lastActual != null) result["diag"] = DraftDiff(lastActual, expected);
+            }
             return result;
         }
 

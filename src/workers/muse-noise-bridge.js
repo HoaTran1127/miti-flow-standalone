@@ -1,7 +1,15 @@
 'use strict';
 const fs=require('fs'),path=require('path'),cp=require('child_process'),readline=require('readline');
-let child=null,flight=null,seq=0,idleTimer=null,idleMs=180000;
+let child=null,flight=null,seq=0,idleTimer=null,idleMs=180000,idleWatch=null,turnTimer=null;
 let ready=false;
+// [MUSE-STALL-FIX] Cat im lang: worker tu bao `stalled` theo job.idleMs (ghi dong ho khi co su kien), bridge
+// giu them mot luoi an toan — khong co dong nao (ke ca `stage`) trong IDLE_HARD_MS ke tu su kien cuoi cua
+// luot thi tu dong ket noi va bao `stalled` (giu ma `timeout` de backend coi la NOISE_TIMEOUT). Truoc day
+// luot chi chet khi timeoutMs (toi 105 s) hoac worker treo ca tien trinh.
+const IDLE_HARD_MS=50000;
+// [MUSE-STALL-FIX-2] Sau khi da co chu kin: worker chot luot sau 2 s khong co text moi (xem
+// muse-noise-worker.py `_text_done`). Khong dung chung voi nguong "truoc khi co chu" (idleMs 6-20 s).
+const TEXT_IDLE_MS=2000;
 // [FIX-NOISE-DIAG] Ly do THAT khi worker khong len duoc (thieu goi python, python sai duong dan,
 // worker thoat ngay). Truoc day bridge spawn voi stdio stderr='ignore' nen moi loi deu thanh
 // "noise-closed" — Muse chet im lang, khong mot dong log nao noi vi sao.
@@ -10,7 +18,14 @@ function setDiag(code,detail,extra){lastDiag={code:code||'noise-failed',detail:S
 function diagnostic(){return lastDiag;}
 function isReady(){return !!child && ready;}
 function staged(msg,stage,code){const e=new Error(msg);e.noiseStage=stage||'pre';if(code)e.noiseCode=code;return e;}
-function close(){ready=false;clearTimeout(idleTimer);const c=child;child=null;if(flight){const f=flight;flight=null;clearTimeout(f.timer);const code=(lastDiag&&lastDiag.code)||(f.stage==='pre'?'closed':'timeout');const e=staged('noise-'+code,f.stage,code);e.noiseDiag=lastDiag;f.reject(e);}if(c)c.kill();}
+function close(){ready=false;clearTimeout(idleTimer);clearTimeout(idleWatch);if(turnTimer)clearTimeout(turnTimer);turnTimer=null;const c=child;child=null;if(flight){const f=flight;flight=null;clearTimeout(f.timer);const code=(lastDiag&&lastDiag.code)||(f.stage==='pre'?'closed':'timeout');const e=staged('noise-'+code,f.stage,code);e.noiseDiag=lastDiag;f.reject(e);}if(c)c.kill();}
+// Chi ket thuc luot dang bay, giu tien trinh: worker o trang thai la van dung lai duoc cho luot sau.
+function reap(){const f=flight;if(!f)return;flight=null;clearTimeout(f.timer);turnTimer=null;clearTimeout(idleWatch);idleWatch=null;idleTimer=setTimeout(close,idleMs);unref(idleTimer);const e=staged('noise-stalled',f.stage,'timeout');e.connectMs=null;e.ackMs=f.ackMs;f.reject(e);}
+// Bo dao dem tu luc HEN lai (khong so `Date.now()` o luc hen voi luc chay — dong ho test khong trung voi
+// gio that thi bo dao chay sai). Hen lai moi khi co bat ky dong nao cua worker cho luot dang bay.
+function armIdle(){clearTimeout(idleWatch);idleWatch=setTimeout(()=>{if(flight)reap();},IDLE_HARD_MS+200);unref(idleWatch);}
+// Electron timer co unref(); mot so dong ho thay the (test, sandbox) khong co -> khong duoc nem.
+function unref(t){try{if(t&&typeof t.unref==='function')t.unref();}catch{}}
 function busy(){return !!flight;}
 async function ask({configPath,config:given,cookies,prompt,privateMode,timeoutMs,replyMs}){
  if(privateMode())throw staged('private mode','pre');
@@ -31,11 +46,13 @@ async function ask({configPath,config:given,cookies,prompt,privateMode,timeoutMs
    if(r.event==='diag'){setDiag(r.code||'noise-diag',r.detail||r.missing||'',{paths:r.paths});ready=false;return;}
    if(r.event==='readiness'){ready=r.ready===true;return;}
    const f=flight;if(!f||r.id!==f.id)return;
-   if(r.stage&&r.ok===undefined){f.stage=r.stage;if(r.stage==='ack')f.ackMs=r.ms;return;}
-   flight=null;clearTimeout(f.timer);idleTimer=setTimeout(close,idleMs);idleTimer.unref();
+   if(r.stage&&r.ok===undefined){f.stage=r.stage;if(r.stage==='ack')f.ackMs=r.ms;armIdle();return;}
+   flight=null;clearTimeout(f.timer);turnTimer=null;clearTimeout(idleWatch);idleWatch=null;idleTimer=setTimeout(close,idleMs);unref(idleTimer);
    if(privateMode())return f.reject(staged('private mode',r.stage||f.stage));
    ready=r.ok===true;
    if(r.ok)return f.resolve(r);
+   // Ket noi da chet (worker bao `closed` sau bo dao): tran timeoutMs cua luot het tac dung, dung lai duoc ngay.
+   if(r.code==='closed')turnTimer=null;
    // [MUSE-LATENCY-SEGMENT] ma loi co dinh (vm-not-running, not-assigned, timeout, ...) + moc thoi gian, khong chu.
    const e=staged('noise-'+r.error,r.stage||f.stage);e.noiseCode=typeof r.code==='string'?r.code:'other';
    e.connectMs=typeof r.connectMs==='number'?r.connectMs:null;e.ackMs=typeof r.ackMs==='number'?r.ackMs:f.ackMs;f.reject(e);
@@ -52,8 +69,19 @@ async function ask({configPath,config:given,cookies,prompt,privateMode,timeoutMs
   current.on('exit',(code)=>{if(child===current){if(!lastDiag)setDiag('noise-exit','exit '+code);close();}});
  }
  return new Promise((resolve,reject)=>{
-  const id=++seq;flight={id,resolve,reject,stage:'pre',ackMs:null,timer:setTimeout(()=>close(),timeoutMs||65000)};
+  const id=++seq;const f={id,resolve,reject,stage:'pre',ackMs:null,timer:null};
+  // [MUSE-STALL-FIX] Tran cu (timeoutMs) chi con la luoi cuoi: bo dao im lang (50 s khong dong nao) va
+  // worker tu bao `stalled` (idleMs theo tung phan hoi) deu ket thuc luot truoc no rat lau.
+  f.timer=setTimeout(()=>close(),timeoutMs||65000);
+  turnTimer=f.timer;
+  flight=f;
   const job={id,cookies,prompt,warm:prompt===null};if(replyMs)job.replyMs=replyMs;
+  if(prompt!==null&&replyMs)job.idleMs=Math.min(20000,Math.max(6000,Math.round(replyMs*0.6)));
+  // [MUSE-STALL-FIX-2] Nguong RIENG cho "da co chu": worker chot luot sau TEXT_IDLE_MS ke tu lan text
+  // cuoi khi chu da kin (JSON hop le / dong DICT / het cau). Truoc day dung chung idleMs 6-20 s nen mot
+  // luot co du 41 ky tu tu 409 ms van phai doi message_done 18-21 s.
+  if(prompt!==null)job.textIdleMs=TEXT_IDLE_MS;
+  armIdle();
   child.stdin.write(JSON.stringify(job)+'\n',err=>{if(err)close();});
  });
 }

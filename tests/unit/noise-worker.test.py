@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 os.environ['MITI_NOISE_WORKER_NOMAIN'] = '1'
-spec = importlib.util.spec_from_file_location('w', Path(__file__).resolve().parents[2] / 'src' / 'workers' / 'muse-noise-worker.py')
+spec = importlib.util.spec_from_file_location('w', Path(__file__).resolve().parents[1] / '..' / 'src' / 'workers' / 'muse-noise-worker.py')
 w = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(w)
 
@@ -69,8 +69,8 @@ class Fake:
         self.closed = True
 
 
-def run(jobs):
-    w.HatchProtocolClient = Fake
+def run(jobs, client=None):
+    w.HatchProtocolClient = client or Fake
     out = io.StringIO()
     sys.stdin = io.StringIO(''.join(json.dumps(j) + '\n' for j in jobs))
     old = sys.stdout
@@ -79,20 +79,20 @@ def run(jobs):
         asyncio.run(w.main())
     finally:
         sys.stdout = old
-    return [json.loads(l) for l in out.getvalue().splitlines() if l.strip()]
+        return [json.loads(l) for l in out.getvalue().splitlines() if l.strip()]
 
 
 ok = fail = 0
 
 
-def check(name, cond):
+def check(name, cond, info=None):
     global ok, fail
     if cond:
         ok += 1
         print('OK  ', name)
     else:
         fail += 1
-        print('FAIL', name)
+        print("FAIL", name, '' if info is None else info)
 
 
 URL = 'https://muse.ai/api/session?vm_state=live&token=SECRET'
@@ -114,6 +114,7 @@ cases = [
 for e, code in cases:
     check('code %s' % code, w.error_code(e) == code)
 
+w.HatchProtocolClient = Fake
 Fake.connect_error = MuseGenerationError('Muse VM is not RUNNING ' + URL)
 r = run([{'id': 1, 'cookies': {'hatch_sess': 'a'}, 'prompt': 'câu bí mật'}])[0]
 check('connect fail -> ok false, code vm-not-running, stage pre', r['ok'] is False and r['code'] == 'vm-not-running' and r['stage'] == 'pre')
@@ -155,6 +156,62 @@ for kind in ('receiver_task', 'heartbeat_task'):
     check(kind + ' stopped -> reconnect instead of reused warm', done['reused'] is False)
     check(kind + ' stopped -> content-free readiness false', any(x == {'event': 'readiness', 'ready': False} for x in res))
 Fake.dead_task = None
+w.HatchProtocolClient = Fake
+
+# [MUSE-STALL-FIX] Ket noi im lang ma chet (receiver ket thuc) -> bao `closed` ngay, khong ngong het replyMs.
+_conns = {}
+
+
+class DeadConn(Fake):
+    dead = True
+
+    def __init__(self, cookies):
+        super().__init__(cookies)
+        _conns['dead'] = self
+
+    async def close(self):
+        self.closed = True
+
+
+async def _connect(self):
+    await Fake.connect(self)
+    if getattr(self, 'dead', False):
+        task = asyncio.get_running_loop().create_future()
+        task.set_result(None)
+        self.receiver_task = task
+
+
+DeadConn.connect = _connect
+Fake.events = []
+import time as _time
+_t0 = _time.monotonic()
+r = [x for x in run([{'id': 8, 'cookies': {'hatch_sess': 'a'}, 'prompt': 'p', 'replyMs': 3000, 'idleMs': 1000}], DeadConn) if 'ok' in x][0]
+_elapsed = _time.monotonic() - _t0
+check('dead session -> code closed, stage ack', r['ok'] is False and r['code'] == 'closed' and r['stage'] == 'ack')
+check('dead session -> no hang (< 2 s, replyMs 3 s)', _elapsed < 2)
+check('dead session -> closed so the next turn reconnects', _conns['dead'].closed is True)
+
+# [MUSE-STALL-FIX-2] Da co chu KIN (JSON hop le) roi stream im lang: chot luot theo textIdleMs, KHONG doi
+# message_done/hit replyMs (log cu: du 41 ky tu tu 409 ms van doi 18-21 s). Day la vox cua Loi 1.
+w.HatchProtocolClient = Fake
+Fake.connect_error = None
+Fake.events = [{'event': 'delta.text_append', 'seq': 1,
+                'payload': {'reply_to_message_id': 'm1', 'text': '{"text":"Bản sửa."}'}}]
+_t0 = _time.monotonic()
+r = [x for x in run([{'id': 9, 'cookies': {'hatch_sess': 'a'}, 'prompt': 'p', 'replyMs': 8000, 'textIdleMs': 200}]) if 'ok' in x][0]
+_elapsed = _time.monotonic() - _t0
+check('complete JSON then silence -> ok via text-idle', r['ok'] is True and r['ended'] == 'text-idle')
+check('complete JSON then silence -> fast (< 2 s, not replyMs 8 s)', _elapsed < 2)
+check('text-idle turn -> text preserved', 'Bản sửa.' in r['text'])
+
+# Chunk dang do (JSON chua dong ngoac) khong duoc cat non: phai doi den replyMs roi timeout.
+Fake.events = [{'event': 'delta.text_append', 'seq': 1,
+                'payload': {'reply_to_message_id': 'm1', 'text': '{"text":"Bản s'}}]
+_t0 = _time.monotonic()
+r = [x for x in run([{'id': 10, 'cookies': {'hatch_sess': 'a'}, 'prompt': 'p', 'replyMs': 500, 'textIdleMs': 80}]) if 'ok' in x][0]
+_elapsed = _time.monotonic() - _t0
+check('partial JSON + textIdle -> NOT cut early, code timeout', r['ok'] is False and r['code'] == 'timeout')
+check('partial JSON + textIdle -> waited for replyMs (>= 0,4 s)', _elapsed >= 0.4)
 
 print('%d/%d' % (ok, ok + fail))
 sys.exit(1 if fail else 0)

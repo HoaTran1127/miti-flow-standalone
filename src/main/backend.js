@@ -1081,9 +1081,19 @@ function warmMuse() {
   }).catch(() => {});
 }
 // MUSE-NOISE-DICTATION: bam mic -> giu VM/phien Hatch am cho luot dictation Chinh xac (provider muse, route all).
+// [MUSE-STALL-FIX] Log `noise warm  ms reused  connect -` (truong undefined) va 25 s cho noi tiep: khi Muse da
+// san sang museColdStartWake() tra `{ready:true}` (khong co ms/reused/connectMs), con khi dang ban thi
+// coldStartWait(noiseChain, 25000) chon dung vong bay cua dictation dang chay. Nay: Muse san sang hoac dang ban
+// thi ghi mot dong ngan roi thoi (khong spawn ket noi thu hai), con lai chi cho noi tiep toi da 4 s.
 function warmMuseNoise() {
   if (accIsPrivate() || getCorrectionSettings().provider !== 'muse' || !accFixOnSoft() || !museNoiseRouteAll()) return;
-  museColdStartWake().then(r => { if (r && !r.skipped) log('noise warm', r.ms, 'ms reused', r.reused, 'connect', r.connectMs ?? '-'); }, e => {
+  if (isMuseReady()) { log('noise warm ready'); return; }
+  if (noisePending > 0) { log('noise warm skip busy', noisePending); return; }
+  museColdStartWake().then(r => {
+    if (r && r.skipped) { log('noise warm skip', r.skipped); return; }
+    if (r && r.ready === true && r.ms == null) return; // da san sang: dong 'noise warm ready' o tren la du
+    log('noise warm', r.ms ?? '-', 'ms reused', r.reused ?? '-', 'connect', r.connectMs ?? '-');
+  }, e => {
     const code = (e && e.noiseCode) || '';
     log('noise warm failed', String(e && e.message || e), code || '-');
     // [MUSE-LATENCY-SEGMENT] VM ngu luc bam mic: danh thuc nen + thu ket noi lai mot lan sau 1,5 s (song song ASR).
@@ -3221,8 +3231,12 @@ function museColdStartWake() {
   const flight = (async () => {
     await museHttpRenewAndWake({ wake: true }).catch(() => {});
     // Reuse an already running mic/startup warm before opening another connection.
-    await coldStartWait(noiseChain, 25000);
+    // [MUSE-STALL-FIX] Tran cho noi tiep 25 s -> 4 s (25 s cuon ca luot dictation dang chay, cold-start
+    // chi han 12-20 s). Het tran ma van ban thi tra `skipped:'busy'`, khong mo ket noi thu hai.
+    await coldStartWait(noiseChain, MUSE_WARM_WAIT_MS).catch(() => {});
+    // [MUSE-WARM-SERIAL] warm KHONG chen vao luot dictation dang chay: luot dang bay tu mo va giu ket noi.
     if (accIsPrivate()) throw privateErr();
+    if (noisePending > 0) return { ready: false, skipped: 'busy' };
     if (!isMuseReady()) await askMuseNoise(null, { timeoutMs: 25000 });
     if (accIsPrivate()) throw privateErr();
     if (!isMuseReady()) throw new Error('muse-wake-not-ready');
@@ -3280,6 +3294,8 @@ async function museColdStartRoute({ config, gemini, muse, onEngine, signal }) {
 // VM Muse ngu / chua gan: web DOM dung cung VM nen khong kip trong 12 s (log 28/11 08:44, 09:13) -> khong roi ve web.
 const MUSE_NOISE_ASLEEP = /^(?:vm-not-running|not-assigned)$/;
 const MUSE_WAKE_GAP_MS = 30000, MUSE_WAKE_RECHECK_MS = 8000;
+// [MUSE-STALL-FIX] Tran cho "noi tiep" vong bay Noise dang chay truoc khi mo ket noi moi (warm/cold-start).
+const MUSE_WARM_WAIT_MS = 4000;
 let museWakeAt = 0;
 // R3: danh thuc nen, fire-and-forget, khong chan luot hien tai. 1) nap lai trang Muse (web tu gan/danh thuc VM,
 // khong gui prompt); 2) sau recheckMs mot lan ket noi Noise khong prompt (warm). Rieng tu: khong lam gi.
@@ -3361,7 +3377,11 @@ async function museNoiseTry(prompt, opts) {
   // Chi ghi compactDowngraded/promptMode khi Noise xong; roi ve web (pre/rejected) giu nguyen de web con cong compact->bootstrap.
   const useFull = stats.promptMode === 'compact-json' && typeof opts.fullPrompt === 'string' && !opts.noiseCompact;
   const pr = useFull ? opts.fullPrompt : prompt;
-  const replyMs = Math.min(opts.timeout || 90000, 85000);
+  // [MUSE-STALL-FIX] Noise KHONG thua huong `webCapMs` (12 s, tran cua ban web du phong): askMuse() ha
+  // opts.timeout xuong webCap tren duong giao tre, nen luot Noise tung bi cat o 12 s (log `first 317-409`
+  // ma tong 18-21 s) roi gui lai ca prompt sau NOISE_TIMEOUT (89,6 s). Noise co ngan sach rieng 85 s khi
+  // noi goi khong dat tran; co tran that (cold-start, cau Space×2) thi dung dung tran do.
+  const replyMs = Math.min((opts.callerTimeout || opts.timeout) || 90000, 85000);
   const t0 = Date.now();
   try {
     const r = await askMuseNoise(pr, { replyMs, timeoutMs: replyMs + 20000, before: () => {
@@ -3373,6 +3393,11 @@ async function museNoiseTry(prompt, opts) {
     stats.ms_first_token = r.firstMs == null ? null : Math.round(r.firstMs);
     // Ket qua cuoi (OK / MUSE_REFUSAL / PARSE_FALLBACK) do noi goi ghi sau khi parse; day chi giu moc thoi gian.
     stats.museT = { connect: r.connectMs ?? null, ack: r.ackMs ?? null, first: r.firstMs ?? null, total: Date.now() - t0, via: 'noise' };
+    // [MUSE-STALL-FIX] Ghi cau tra loi vao stats: neu noi goi tu cat (tran cung) hay review bi huy, noi goi
+    // dung dung cau nay thay vi coi la hong roi gui lai ca prompt (truoc day: NOISE_TIMEOUT -> gui lan 2).
+    stats.noiseAt = Date.now();
+    stats.noiseText = r.text || '';
+    stats.noiseClass = fixReplyClass(String(r.text || ''), null);
     // [DOIT2 / 6.3] Ghi mốc khởi động nguội để tab Cài đặt + Theo dõi Muse hiển thị cùng một con số.
     try { museColdSegRecord(r, Date.now() - t0, 'noise', opts.path); } catch {}
     const text = cleanReply(String(r.text || ''));
@@ -7431,7 +7456,13 @@ function accFixStart(rq, asrText, key, lang, asrEngine) {
   const ask = useGemini ? askGemini(prompt, { ...correction, museFallback: true, noMuseOnRateLimit: true,
     onEngine: (ran, why) => { e.engine = ran; e.engineNote = why || ''; } }, budget.timeout) : museFixWithFallback(compactJson, prompt, {
     ask: (pr, mode) => {
-      if (mode !== st.promptMode || pr !== prompt) { stCur = { partials: [], promptMode: mode }; fs0.promptChars = pr.length; }
+      // [MUSE-STALL-FIX] stCur la doi tuong cua `st` (thong ke) — luc tao lai cho lan gui thu hai phai giu
+      // onPartial (khong thi khong con token len pill/monitor) va xoa moc Noise cu de rescue() khong nham.
+      if (mode !== st.promptMode || pr !== prompt) {
+        stCur = { partials: [], promptMode: mode, onPartial };
+        fs0.promptChars = pr.length;
+      }
+      stCur.noiseAt = 0; stCur.noiseText = ''; stCur.noiseClass = null;
       return museColdStartRoute({ config: correction,
         gemini: () => {
           armHard(); stCur.transport = 'gemini';
@@ -7440,7 +7471,8 @@ function accFixStart(rq, asrText, key, lang, asrEngine) {
           return geminiTransport(geminiPrompt, coldStartGeminiConfig(correction), budget.timeout);
         },
         onEngine: (ran, why) => { e.engine = ran; e.engineNote = why; stCur.transport = 'gemini'; },
-        muse: cold => askMuse(pr, Object.assign({ noRetry: true, stats: stCur, onPartial, onStart: armHard, webCapMs: MUSE_WEB_FALLBACK_MS, review: e.review && defer ? e : null, path: 'dictation' },
+        // [MUSE-STALL-FIX] callerTimeout = ngan sach that cua luot (budget), webCapMs chi cho ban web du phong.
+        muse: cold => askMuse(pr, Object.assign({ noRetry: true, stats: stCur, onPartial, onStart: armHard, webCapMs: MUSE_WEB_FALLBACK_MS, callerTimeout: budget.timeout, review: e.review && defer ? e : null, path: 'dictation' },
         pr === prompt && fullForAsk ? { fullPrompt: fullForAsk } : { noCache: true }, budget,
         reviewRetry && pr === prompt ? { reviewRetry: true, firstTokenMs: 60000 } : {},
         cold ? { transport: 'noise', noWebFallback: true, timeout: Math.min(budget.timeout, cold.remainingMs) } : {})) });
@@ -7456,9 +7488,21 @@ function accFixStart(rq, asrText, key, lang, asrEngine) {
       if (mode === 'memory-bootstrap' && r.ok && bootSeed) accWarmMark(museAcct, bootSeed.version, true);
     },
   }).then(x => { Object.assign(st, stCur); return x.raw; });
+  // [MUSE-STALL-FIX] Luot Noise da co cau tra loi (museNoiseTry tra `used:true`) ma noi goi tu cat (tran cung
+  // reviewRetry, review bi huy...) thi KHONG duoc coi la hong roi gui lai ca prompt (ban cu: NOISE_TIMEOUT ->
+  // museFixWithFallback gui lai day du -> tong 89,6 s). Tra dung cau Noise da nhan.
   ask.catch(() => {}); // het tran cung thi luot Muse con chay xong sau, khong de rejection mo coi
+  const recovered = () => ({ raw: stCur.noiseText || '', noiseRecovered: true });
+  const rescue = err => {
+    if (!useGemini && stCur.transport === 'noise' && stCur.noiseAt && stCur.noiseText) {
+      log('acc fix noise recovered', Date.now() - t0, 'ms', stCur.noiseClass || '-');
+      return recovered();
+    }
+    throw err;
+  };
   // Duong giao tre: tran cung tinh tu luc bat dau (gom ca gate/navigate va nhanh 'turn dropped' gui lai).
-  e.p = (hard ? Promise.race([ask, hard]) : ask)
+  e.p = (hard ? Promise.race([ask, hard.catch(rescue)]) : ask)
+    .catch(rescue)
     .finally(() => { if (hardT) clearTimeout(hardT); })
     .then(raw => {
       const parsed = parseReplyFn(raw);
@@ -8361,7 +8405,11 @@ let typingScopeDoubleSpaceMs = 0;
 const hotkeyCapture = { depth: 0 };
 // Space x2 requests, oldest first. Run one at a time; each replaces only its own delivered segment.
 const typingManualJobs = [];
-const TYPING_MANUAL_QUEUE_MAX = 3, TYPING_MANUAL_APPLY_TIMEOUT_MS = 4000, TYPING_MANUAL_WAIT_TRIES = 33;
+// [MUSE-STALL-FIX] 4000 ms khong du: worker con cho nguoi dung ra tay (WaitTypingIdle 280+600), 6 lan xac
+// nhan vung chon (6x18), dan nhanh (toi 1 s cho app lay chu), cua so xac nhan (1,2 s; 2 s khi paste den muon)
+// + doc lai settle 150 ms va ack 1200 ms -> het han o backend trong khi worker van dang ack (log
+// `write-unconfirmed` khi chu da thay). 7500 ms = tran tren cua worker + du.
+const TYPING_MANUAL_QUEUE_MAX = 3, TYPING_MANUAL_APPLY_TIMEOUT_MS = 7500, TYPING_MANUAL_WAIT_TRIES = 33;
 const typingManualHealth = { pressed: 0, read: 0, sent: 0, replied: 0, applied: 0, reason: null, why: null, lastMs: null };
 let typingRequestController = null;
 let typingEnabled;
@@ -9614,6 +9662,7 @@ async function typingManualProofread(key) {
       return notify(reason === 'segment-edited' ? '✕ Đã hủy vì bạn tự sửa đoạn này' :
         reason === 'segment-missing' || reason === 'segment-ambiguous' ? '! Không còn thấy đúng đoạn đã giao, không thay' :
         reason === 'wait-timeout' ? '! Chờ quá lâu, chưa thay — bấm lại' :
+        reason === 'write-not-delivered' ? '! Chưa dán được vào ô (ứng dụng đang bận) — bấm lại' :
         reason === 'draft-changed' ? '! Chữ đã đổi khi chờ, bấm lại' :
         '! ' + ran + ' đã trả bản sửa · chưa xác nhận thay chữ');
     }
@@ -9622,7 +9671,8 @@ async function typingManualProofread(key) {
     typingManualHealth.reason = 'applied';
     await commitBaseline('applied');
     void proofBadge('✓ ' + ran + ' đã sửa' + (result.mode === 'segment' ? ' đoạn đã giao' : '') + (ranWhy ? ' (' + ranWhy + ')' : ''), 'ok', 1800);
-    log('typing manual applied', Date.now() - started, 'ms read', typingManualHealth.readMs, 'gemini', typingManualHealth.geminiMs, 'chars', snap.text.length, 'engine', engine, 'ran', ran, 'mode', result.mode || 'field', 'caret', result.caret || '-');
+    log('typing manual applied', Date.now() - started, 'ms read', typingManualHealth.readMs, 'gemini', typingManualHealth.geminiMs, 'chars', snap.text.length, 'engine', engine, 'ran', ran, 'mode', result.mode || 'field', 'caret', result.caret || '-',
+      result.reason === 'written-loose' ? 'confirm loose ' + (result.diag || '-') : '');
   } catch (error) {
     if (active()) {
       typingManualHealth.reason = 'unavailable';

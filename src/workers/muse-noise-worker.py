@@ -83,6 +83,30 @@ def error_code(e):
  if m:return 'http-'+m.group(1)
  return 'other'
 def ms_since(t):return round((time.perf_counter()-t)*1000)
+def _dead(client):
+ # receiver/heartbeat ket thuc hoac bi huy = khong con nhan duoc su kien (luot sau se dung ket noi moi).
+ for task in (getattr(client,'receiver_task',None),getattr(client,'heartbeat_task',None)):
+  if task is not None and (task.done() or task.cancelled()):return True
+ return False
+def _text_done(s):
+ # Chu da "kin" chua? Chi chot som khi JSON hop le / co dong DICT / ket thuc cau ro rang —
+ # khong cat giua cau dang stream va khong bao gio chot mot JSON con thieu ngoac dong.
+ s=(s or '').strip()
+ if not s:return False
+ if s.startswith('```'):
+  s=s[3:]
+  if s[:4].lower()=='json':s=s[4:]
+  s=s.strip()
+  if s.endswith('```'):s=s[:-3].strip()
+ if not s:return False
+ if s[0] in '{[':
+  try:
+   json.loads(s);return True
+  except Exception:
+   return False
+ if re.search(r'(?m)^\s*DICT\s*:',s):return True
+ return s[-1] in '.!?…"\'”’»)]}'
+
 async def main():
  for s in (sys.stdout,sys.stdin):
   if hasattr(s,'reconfigure'):s.reconfigure(encoding='utf-8')
@@ -107,6 +131,9 @@ async def main():
       if client is owner:print(json.dumps({'event':'readiness','ready':False}),flush=True)
      for task in (getattr(client,'receiver_task',None),getattr(client,'heartbeat_task',None)):
       if task is not None:task.add_done_callback(disconnected)
+    # [MUSE-STALL-FIX] Bang dang ky SSE khong tu xoa phan da doc: noi lai sau loi/het im lang thi chi doc
+    # su kien moi (offset = cuoi bang), tranh quet lai toan bo lich su va bo sot `seq` cua luot moi.
+    if not reused:seen=set()
     if job.get('warm'):
      print(json.dumps({'id':rid,'ok':True,'text':'','ms':ms_since(start),'reused':reused,'connectMs':connect_ms}),flush=True);continue
     node=client.new_task_node();offset=len(client.responses[sub].body)
@@ -116,7 +143,33 @@ async def main():
      stage='rejected';raise RuntimeError('stream-http-'+str(ack.status))
     stage='ack';ack_ms=ms_since(start);print(json.dumps({'id':rid,'stage':'ack','ms':ack_ms}),flush=True)
     ack_id=ack.json().get('message_id') or ack.json().get('id');client._mark('stream_ack');text=[];first=None;events=0;deadline=time.monotonic()+float(job.get('replyMs') or 25000)/1000;seen=set()
+    # [MUSE-STALL-FIX] Cat im lang theo tung phan hoi: da ack ma khong con su kien nao khop trong `idleMs`
+    # -> bao `stalled` ngay thay vi cho het replyMs (log 07:32:57: ack 276 ms, khong token, treo 89,6 s).
+    # Con su kien (ke ca delta.status) thi dong ho do lai. 0 = tat (job khong dat).
+    idle_s=float(job.get('idleMs') or 0)/1000;last_signal=time.monotonic()
+    # [MUSE-STALL-FIX-2] Tach nguong "sau khi da co chu": da nhan du ket qua hop le thi chi cho
+    # `textIdleMs` (mac dinh 2 s) sau lan text cuoi, KHONG dung chung nguong cho "truoc khi co chu"
+    # (idleMs 6-20 s). Truoc day mot luot co du 41 ky tu tu 409 ms van phai doi message_done 18-21 s.
+    text_idle_s=float(job.get('textIdleMs') or 0)/1000;last_text=0.0
+    # [MUSE-STALL-FIX] Doi tran nay (thay cho wait_update 1 s) de bo dao im lang sau ~250 ms: het
+    # replyMs/het idle thi bao ngay, khong cho them mot nhip doi khong su kien.
+    slice_s=0.25
     while time.monotonic()<deadline:
+     now=time.monotonic()
+     if text and text_idle_s>0 and now-last_text>text_idle_s:
+      out=''.join(text)
+      if _text_done(out):
+       print(json.dumps({'id':rid,'ok':True,'text':out,'ms':ms_since(start),'firstMs':first,'ackMs':ack_ms,
+        'reused':reused,'connectMs':connect_ms,'events':events,'streamed':True,'ended':'text-idle'},ensure_ascii=False),flush=True)
+       break
+     if idle_s>0 and now-last_signal>idle_s:
+      if _dead(client):raise RuntimeError('Noise connection closed')
+      raise TimeoutError('noise stalled %d ms after ack' % round(idle_s*1000))
+     # [MUSE-STALL-FIX] Ket noi Noise da chet (receiver/heartbeat ket thuc hoac bi huy) ma khong con su
+     # kien: bao ngay ma `closed` thay vi ngong het deadline (loi cu: treo 89,6 s -> NOISE_TIMEOUT).
+     if _dead(client):
+      client.close_soon=1
+      raise RuntimeError('Noise connection closed')
      raw=bytes(client.responses[sub].body);end=raw.rfind(b'\n',offset)
      if end>=offset:
       lines=raw[offset:end+1].splitlines();offset=end+1
@@ -131,12 +184,12 @@ async def main():
        if seq is not None and seq in seen:continue
        if seq is not None:seen.add(seq)
        name=e.get('event') or e.get('type')
-       events+=1
+       events+=1;last_signal=time.monotonic()
        # firstMs = first event of this reply (text delta or any other), not only text_append: the reply
        # often arrives only in message_done.transcript, which left firstMs null before.
        if first is None:first=(time.perf_counter()-start)*1000
        if name=='delta.text_append':
-        text.append(str(payload.get('text') or ''))
+        text.append(str(payload.get('text') or ''));last_text=time.monotonic()
        if name=='delta.message_done':
         if payload.get('status') not in (None,'completed'):raise RuntimeError('generation-failed')
         out=''.join(text)
@@ -149,15 +202,20 @@ async def main():
         break
       else:continue
       break
-     try: await client.wait_update(sub,1)
+     try: await client.wait_update(sub,slice_s)
      except asyncio.TimeoutError: pass
     else:raise TimeoutError()
    except Exception as e:
     # Exception messages may include handshake URL; expose class + fixed code only.
     if connect_ms is None and stage=='pre':connect_ms=ms_since(start)
     print(json.dumps({'id':rid,'ok':False,'error':type(e).__name__,'code':error_code(e),'stage':stage,'connectMs':connect_ms,'ackMs':ack_ms}),flush=True)
-    if client:await client.close()
-    client=None;fingerprint=None
+    # [MUSE-STALL-FIX] Ket noi chet giua luot: dong han, luot sau mo ket noi moi (giu lai chi khi lenh
+    # lam viec van tra loi binh thuong).
+    if client and getattr(client,'close_soon',0):
+     try:await client.close()
+     except Exception:pass
+     client=None
+    fingerprint=None
  finally:
   if client:await client.close()
 if __name__=='__main__' and not os.environ.get('MITI_NOISE_WORKER_NOMAIN'):

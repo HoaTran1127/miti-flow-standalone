@@ -18,6 +18,7 @@ $src="using System;`nusing System.Collections.Generic;`npublic class AutomationE
  public static string Plan(string cur,string seg,int segAt,string segCtx,string rep){ int cs,ol,f; string nc,exp,why; bool ok=ManualPlan(cur,seg,segAt,segCtx,rep,out cs,out ol,out nc,out exp,out why,out f); return ok?("ok|"+f+"|"+exp):(why+"|"+f); }
  public static int NewEnd(string cur,string seg,int segAt,string segCtx,string rep){ int cs,ol,f; string nc,exp,why; if(!ManualPlan(cur,seg,segAt,segCtx,rep,out cs,out ol,out nc,out exp,out why,out f)) return -1; return f+SegTrim(seg).Length-ol+nc.Length; }
  public static string Expected(string cur,string seg,int segAt,string segCtx,string rep){ int cs,ol,f; string nc,exp,why; return ManualPlan(cur,seg,segAt,segCtx,rep,out cs,out ol,out nc,out exp,out why,out f)?exp:null; }
+ public static string VK(string actual,string expected,string before){ return VerifyKind(actual,expected,before); }
 }
 "@
 Add-Type -TypeDefinition $src -IgnoreWarnings
@@ -125,6 +126,19 @@ Check 'moc sau khi thay = cuoi doan da sua' ($ne -eq $exp10.Length -and [MS]::Fi
 Check '  bam lai ngay -> nothing-new' ([MS]::Kind($exp10,$exp10.Length,[MS]::Find($exp10,$ne,$ctx10)) -eq 'nothing-new')
 $more=$exp10+' Câu tiếp theo vừa gõ'
 Check '  go them -> chi cau moi' ([MS]::Seg($more,$more.Length,[MS]::Find($more,$ne,$ctx10)) -ceq 'Câu tiếp theo vừa gõ')
+
+# 11. [MUSE-STALL-FIX] Phan loai chu doc lai sau khi dan (VerifyKind): chi exact/loose moi la "da thay".
+$want='Bản sửa đúng chính tả của đoạn này.'
+$before='Bản sua dung chinh ta cua doan nay.'
+$multi="Dòng một`nDòng hai."
+Check 'VK: giong y nguyen -> exact' ([MS]::VK($want,$want,$before) -eq 'exact')
+Check 'VK: CRLF <-> LF -> exact (chuan hoa xuong dong)' ([MS]::VK(($multi -replace "`n","`r`n"),$multi,$before) -eq 'exact')
+Check 'VK: khoang trang thua -> loose' ([MS]::VK(($want -replace ' ','  '),$want,$before) -eq 'loose')
+Check 'VK: o Electron doi " " <-> newline cung tung tu -> loose' ([MS]::VK(($want -replace ' ',"`n"),$want,$before) -eq 'loose')
+Check 'VK: o van y nguyen ban truoc (paste chua toi) -> unchanged' ([MS]::VK($before,$want,$before) -eq 'unchanged')
+Check 'VK: doi MOT chu that -> changed (khong bao gio nhan)' ([MS]::VK('Bản sửa sai chính tả của đoạn này.',$want,$before) -eq 'changed')
+Check 'VK: doc lai ngan bat thuong 8/88 -> changed' ([MS]::VK('Bản sửa',$want,$before) -eq 'changed')
+Check 'VK: null -> unknown' ([MS]::VK([NullString]::Value,$want,$before) -eq 'unknown')
 
 Write-Output "$pass/$($pass+$fail)"
 if($fail){ exit 1 }

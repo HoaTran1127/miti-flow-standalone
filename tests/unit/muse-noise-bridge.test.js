@@ -9,8 +9,10 @@ const { EventEmitter } = require('node:events');
 
 const bridgePath = path.resolve(__dirname, '../../src/workers/muse-noise-bridge.js');
 
-function harness(cfg) {
-  const h = { sent: [], spawned: 0, private: false, killed: 0, timers: [] };
+// clock: { set: setTimeout, clear: clearTimeout } — mac dinh ghi lai moc ms (gia lap), test bo dao im
+// lang truyen dong ho that de timer 50,2 s duoc hen va huy that.
+function harness(cfg, clock) {
+  const h = { sent: [], spawned: 0, private: false, killed: 0, timers: [], handles: [] };
   let listener;
   const c = {
     fs: {
@@ -47,8 +49,9 @@ function harness(cfg) {
       if (c[name]) return c[name];
       throw Error(name);
     },
-    setTimeout: (fn, ms) => { h.timers.push(ms); return { unref() {} }; },
-    clearTimeout: () => {},
+    setTimeout: clock ? (fn, ms) => { h.timers.push(ms); const t = clock.set(fn, ms); h.handles.push(t); return t; }
+      : (fn, ms) => { h.timers.push(ms); return { unref() {} }; },
+    clearTimeout: clock ? t => { clock.clear(t); } : () => {},
   };
   vm.runInNewContext(fs.readFileSync(bridgePath, 'utf8'), context);
   h.bridge = context.module.exports;
@@ -127,6 +130,59 @@ test('idleMs from config drives idle timer; per-turn timeout and replyMs forward
   await q;
   assert.ok(h2.timers.includes(180000));
   assert.ok(h2.timers.includes(65000));
+});
+
+test('[MUSE-STALL-FIX] ack then silence -> reaped as stalled well before timeoutMs; session kept', async () => {
+  // Bo dao 50,2 s cua bridge hen that; chi nen no xuong 15 ms de test nhanh (tran timeoutMs 60 s giu that).
+  const clock = {
+    set: (fn, ms) => setTimeout(fn, ms === 50200 ? 15 : ms),
+    clear: t => clearTimeout(t),
+  };
+  const h = harness({}, clock);
+  const q = h.bridge.ask({ configPath: 'c', cookies: {}, prompt: 't', privateMode: () => false, timeoutMs: 60000, replyMs: 8000 });
+  assert.equal(h.sent[0].idleMs, 6000, '8000*0,6 = 4800 -> san 6000');
+  // Ack phai roi SAU khoang `ask()` chay dong bo: bridge hen bo dao luc tao luot roi hen lai khi nhan dong
+  // `ack` (hen lai dem lai tu luc hen), neu ack chay ngay trong `ask()` thi bo dao 15 ms an mat luot.
+  setImmediate(() => h.reply({ id: h.sent[0].id, stage: 'ack', ms: 300 }));
+  // Worker da ack roi im lang: bo dao phai ket thuc luot (ma timeout -> NOISE_TIMEOUT), khong cho 60 s.
+  await assert.rejects(q, (e) => e.noiseCode === 'timeout' && e.ackMs === 300 && /stalled/.test(e.message));
+  assert.equal(h.bridge.busy(), false);
+  assert.equal(h.killed, 0, 'luot im lang khong giet tien trinh (dung lai duoc cho luot sau)');
+  h.bridge.close();
+});
+
+test('[MUSE-STALL-FIX] any worker line (stage) pushes the idle reaper back', async () => {
+  let armed = 0, cleared = 0;
+  const clock = { set: (fn, ms) => { armed++; return { ms, fn }; }, clear: () => { cleared++; } };
+  const h = harness({}, clock);
+  const p = h.bridge.ask({ configPath: 'c', cookies: {}, prompt: 't', privateMode: () => false, timeoutMs: 60000, replyMs: 8000 });
+  p.catch(() => {});
+  const armedAfterAsk = armed, clearedAfterAsk = cleared;
+  h.reply({ id: h.sent[0].id, stage: 'sent' });
+  assert.ok(armed > armedAfterAsk && cleared > clearedAfterAsk, 'dong `sent` hen lai bo dao (clear + set)');
+  h.reply({ id: h.sent[0].id, ok: true, text: 'x' });
+  assert.equal((await p).text, 'x');
+});
+
+test('[MUSE-STALL-FIX] worker idleMs forwarded per reply (0,6 replyMs, 6-20 s); textIdleMs 2 s; warm has none', async () => {
+  const h = harness();
+  const p = h.bridge.ask({ configPath: 'c', cookies: {}, prompt: 't', privateMode: () => false, timeoutMs: 105000, replyMs: 85000 });
+  assert.equal(h.sent[0].replyMs, 85000);
+  assert.equal(h.sent[0].idleMs, 20000, '85000*0,6 = 51000 -> tran 20 s');
+  assert.equal(h.sent[0].textIdleMs, 2000, 'nguong rieng sau khi da co chu kin');
+  h.reply({ id: h.sent[0].id, ok: true, text: 'x' });
+  await p;
+  const q = h.bridge.ask({ configPath: 'c', cookies: {}, prompt: null, privateMode: () => false, timeoutMs: 25000 });
+  assert.equal(q && typeof q.then, 'function');
+  assert.equal(h.sent[1].idleMs, undefined, 'luot warm khong cat im lang');
+  assert.equal(h.sent[1].textIdleMs, undefined, 'luot warm khong co text-idle');
+  h.reply({ id: h.sent[1].id, ok: true, text: '' });
+  await q;
+  const r = h.bridge.ask({ configPath: 'c', cookies: {}, prompt: 't', privateMode: () => false, timeoutMs: 16000, replyMs: 12000 });
+  assert.equal(h.sent[2].idleMs, 7200, '12000*0,6 = 7200 (khong vuot san 6000)');
+  assert.equal(h.sent[2].textIdleMs, 2000);
+  h.reply({ id: h.sent[2].id, ok: true, text: '' });
+  await r;
 });
 
 test('busy() reflects in-flight turn', async () => {
