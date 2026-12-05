@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' http://127.0.0.1:18620; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' http://127.0.0.1:18620 data:; connect-src http://127.0.0.1:18620; base-uri 'none'; form-action 'none';">
+  <title>MiTi Flow · Theo dõi Muse</title>
+  <style>
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: #0d1b24;
+      color: #e5f1f3;
+      font: 13px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    }
+    body { display: flex; flex-direction: column; }
+    #top { flex: 1 1 100%; display: flex; flex-direction: column; min-height: 0; }
+    body.chat #top { flex: 0 0 50%; }
+    #hd {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 16px;
+      background: #102c39;
+      border-bottom: 1px solid #2b4753;
+    }
+    #logo { height: 20px; width: auto; display: none; }
+    #logo.on { display: block; }
+    #mark { color: #81e6c5; font-weight: 700; letter-spacing: .5px; }
+    #mark.off { display: none; }
+    #sub { color: #a0b8c2; font-size: 12px; }
+    #btns { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+    #bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 10px 16px;
+      background: #142832;
+      border-bottom: 1px solid #2b4753;
+      font-size: 11px;
+    }
+    .chip { padding: 3px 9px; border-radius: 6px; background: #24414d; white-space: nowrap; }
+    .chip.ok { background: #1d3327; color: #9be3b0; }
+    .chip.warn { background: #3d321a; color: #f2d38a; }
+    .chip.bad { background: #3f1e1e; color: #f5a3a3; }
+    button {
+      font: inherit;
+      font-size: 12px;
+      color: #e5f1f3;
+      background: #203b48;
+      border: 1px solid #355460;
+      border-radius: 8px;
+      padding: 5px 11px;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { background: #294c5c; border-color: #6ce3c2; }
+    button:disabled { opacity: .45; cursor: default; }
+    button:focus-visible { outline: 2px solid #81e6c5; outline-offset: 2px; }
+    #conv {
+      flex: 1 1 auto;
+      overflow: auto;
+      padding: 18px 16px;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    #empty { color: #a0b8c2; text-align: center; margin: auto; max-width: 300px; }
+    .turn { display: flex; flex-direction: column; gap: 6px; }
+    .meta { font-size: 11px; color: #a0b8c2; }
+    .me {
+      align-self: flex-end;
+      max-width: 88%;
+      background: #23514e;
+      color: #ddf5ed;
+      border-radius: 12px 12px 3px 12px;
+      padding: 10px 14px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .mu { align-self: flex-start; max-width: 92%; display: flex; gap: 7px; }
+    .av {
+      flex: 0 0 22px;
+      height: 22px;
+      border-radius: 7px;
+      background: #254c51;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 700;
+      color: #91f1d4;
+      overflow: hidden;
+    }
+    .av img { width: 16px; height: 16px; }
+    .bx {
+      background: #142e3b;
+      border: 1px solid #2b4753;
+      border-radius: 3px 12px 12px 12px;
+      padding: 10px 14px;
+      min-width: 60px;
+    }
+    .st { font-size: 11px; margin-bottom: 3px; color: #81e6c5; }
+    .st.ok { color: #81c995; }
+    .st.err { color: #f28b82; }
+    .st.warn { color: #fdd663; }
+    .tx { white-space: pre-wrap; word-break: break-word; }
+    .tx.run { color: #b9bac6; }
+    #evw { flex: 0 0 auto; border-top: 1px solid #2b4753; background: #10222c; }
+    #evw summary { cursor: pointer; padding: 6px 12px; color: #a0b8c2; font-size: 11.5px; }
+    #log { max-height: 150px; overflow: auto; padding: 2px 12px 8px; font: 11px/1.4 Consolas, monospace; }
+    .ln { white-space: pre-wrap; word-break: break-word; border-bottom: 1px solid #1b303c; padding: 2px 0; }
+    .t { color: #6f919e; }
+    .k { color: #8ab4f8; }
+    .k.err { color: #f28b82; }
+    .k.warn { color: #fdd663; }
+    .k.ok { color: #81c995; }
+    #ph {
+      display: none;
+      flex: 0 0 50%;
+      align-items: center;
+      justify-content: center;
+      color: #a0b8c2;
+      border-top: 1px solid #2b4753;
+      text-align: center;
+      padding: 8px;
+    }
+    body.chat #ph { display: flex; }
+  </style>
+</head>
+<body>
+  <div id="top">
+    <div id="hd">
+      <img id="logo" alt="Muse" src="http://127.0.0.1:18620/muse/monitor/logo.svg">
+      <span id="mark" class="off">Muse</span>
+      <span id="sub">MiTi Flow · Theo dõi</span>
+      <span id="btns"></span>
+    </div>
+    <div id="bar"></div>
+    <div id="conv" role="log" aria-live="polite" aria-label="Hội thoại Muse">
+      <div id="empty">Chưa có câu nào. Đọc một câu ở chế độ Chính xác để thấy bản nghe (ASR) và bản đã sửa ở đây.</div>
+    </div>
+    <details id="evw">
+      <summary>Nhật ký kỹ thuật</summary>
+      <div id="log" role="log" aria-label="Nhật ký Muse"></div>
+    </details>
+  </div>
+  <div id="ph">
+    Khung chat Muse được gắn ở đây (cửa sổ Muse thật).<br>Đóng cửa sổ Muse chỉ ẩn nó đi.
+  </div>
+  <script src="./monitor.js"></script>
+</body>
+</html>

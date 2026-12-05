@@ -1,0 +1,105 @@
+{
+  "name": "miti-flow",
+  "productName": "MiTi Flow",
+  "version": "1.0.0",
+  "description": "MiTi Flow — Local Vietnamese ASR, Telex & AI Writing Assistant",
+  "main": "src/main/index.js",
+  "author": {
+    "name": "MiTi Flow"
+  },
+  "license": "MIT",
+  "scripts": {
+    "prepare": "git config core.hooksPath .githooks",
+    "check:secrets": "node tools/secret-guard.js",
+    "start": "node tools/dev-start.js",
+    "start:raw": "electron .",
+    "check:renderer": "node tools/dev-start.js tools/check-renderer.js",
+    "check:hub": "node tools/dev-start.js tools/check-hub.js",
+    "pack": "node tools/make-ico.js && electron-builder --win dir",
+    "dist": "node tools/make-ico.js && electron-builder --win nsis dir",
+    "dist:win": "node tools/make-ico.js && electron-builder --win nsis dir",
+    "test:package": "node tests/package-smoke.js",
+    "test:wiring": "node tests/integration-wiring.js",
+    "check:recorder": "node tools/dev-start.js tools/check-recorder.js",
+    "check:radial": "node tools/dev-start.js tools/check-radial.js",
+    "sync:radial": "node tools/sync-radial-html.js",
+    "check:doit3": "node tools/dev-start.js tools/check-doit3.js",
+    "check:wiring": "node tools/audit-wiring.js",
+    "check:mouse": "node tools/probe-mouse-wire.js",
+    "check:icon": "node tools/probe-icon.js",
+    "check:ico": "node tools/make-ico.js --check"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "electron": "^43.8.3",
+    "electron-builder": "^26.18.0",
+    "png-to-ico": "^3.0.2",
+    "rcedit": "^5.0.2",
+    "sharp": "^0.35.6"
+  },
+  "build": {
+    "appId": "vn.miti.flow",
+    "productName": "MiTi Flow",
+    "asar": true,
+    "directories": {
+      "output": "dist"
+    },
+    "afterPack": "tools/after-pack.js",
+    "beforePack": "tools/after-pack.js",
+    "files": [
+      "src/main/**/*",
+      "src/preload/**/*",
+      "src/renderer/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "src/workers",
+        "to": "workers",
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**",
+          "!**/*.pyc"
+        ]
+      },
+      {
+        "from": "src/renderer/assets",
+        "to": "assets",
+        "filter": [
+          "miti.ico",
+          "miti-mark.png",
+          "miti-mark.svg",
+          "miti-256.png",
+          "miti-512.png"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "dir",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "src/renderer/assets/miti.ico",
+      "executableName": "MiTi Flow"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "MiTi Flow",
+      "uninstallDisplayName": "MiTi Flow",
+      "artifactName": "MiTi Flow Setup ${version}.${ext}"
+    }
+  }
+}

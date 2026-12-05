@@ -1,0 +1,65 @@
+# ---- Dependencies & build output ----
+node_modules/
+dist/
+out/
+build/
+release/
+
+# ---- Binaries / archives ----
+*.exe
+*.msi
+*.dmg
+*.asar
+*.zip
+*.7z
+
+# ---- Databases & runtime stores ----
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
+
+# ---- Logs / temp / cache ----
+*.log
+logs/
+tmp/
+temp/
+.cache/
+.backups/
+shots/
+Microsoft/
+__pycache__/
+*.pyc
+
+# ---- Environment / secrets ----
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.crt
+
+# ---- Electron profile / browser partitions ----
+userData/
+Partitions/
+Session Storage/
+Local Storage/
+Cookies*
+Login Data
+Local State
+Network/
+
+# ---- Python env ----
+.venv/
+venv/
+noise-runtime/
+
+# ---- Misc ----
+*.bak
+*.orig
+.DS_Store
+Thumbs.db

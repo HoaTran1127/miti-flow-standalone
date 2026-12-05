@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="vi" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob: data:; connect-src 'self' http://127.0.0.1:18620; base-uri 'none'; form-action 'none';">
+  <title>MiTi Flow</title>
+  <!-- [FIX-ICON] favicon dung chung logo goc (icon taskbar do BrowserWindow.icon lo, day chi de
+       tranh Chromium tu di tim /favicon.ico va hien icon nguyen tu mac dinh). -->
+  <link rel="icon" type="image/png" href="../assets/miti-mark.png">
+  <link rel="stylesheet" href="../assets/miti-design.css">
+  <link rel="stylesheet" href="./hub.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="rail" aria-label="Điều hướng chính">
+      <div class="rail-brand" aria-label="MiTi Flow">
+        <img class="brand-mark" src="../assets/miti-mark.svg" alt="">
+        <img class="brand-wordmark" src="../assets/miti-wordmark.svg" alt="MiTi Flow">
+      </div>
+
+      <nav class="rail-nav" id="rail-nav">
+        <button type="button" class="nav-btn" data-tab="dictation" aria-current="page" data-testid="miti-dictation-nav">
+          <span class="nav-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+              <rect x="9" y="3" width="6" height="11" rx="3"></rect>
+              <path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"></path>
+            </svg>
+          </span>
+          <span class="nav-text">
+            <span class="nav-label">Đọc chính tả &amp; Nhật ký</span>
+            <span class="nav-hint">Lịch sử · Sổ tay nháp</span>
+          </span>
+        </button>
+
+        <button type="button" class="nav-btn" data-tab="transform" aria-current="false" data-testid="miti-transform-nav">
+          <span class="nav-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 20l4-1 10-10a2.1 2.1 0 0 0-3-3L5 16z"></path>
+              <path d="M14 5l3 3M4 20h6"></path>
+            </svg>
+          </span>
+          <span class="nav-text">
+            <span class="nav-label">Biến đổi &amp; Prompt</span>
+            <span class="nav-hint">Polish · Prompt · Gemini</span>
+          </span>
+        </button>
+
+        <button type="button" class="nav-btn" data-tab="dictionary" aria-current="false" data-testid="miti-dictionary-nav">
+          <span class="nav-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4.5 5.2A2.2 2.2 0 0 1 6.7 3H19v15.6H6.9A2.4 2.4 0 0 0 4.5 21z"></path>
+              <path d="M4.5 18.6A2.4 2.4 0 0 1 6.9 21H19v-2.4"></path>
+              <path d="M8.4 7.4h6.6M8.4 10.6h4.4"></path>
+            </svg>
+          </span>
+          <span class="nav-text">
+            <span class="nav-label">Từ điển &amp; Tự sửa</span>
+            <span class="nav-hint">Từ vựng · Điểm · Raw_Rescue</span>
+          </span>
+        </button>
+
+        <button type="button" class="nav-btn" data-tab="typing" aria-current="false" data-testid="miti-typing-nav">
+          <span class="nav-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="6" width="18" height="12" rx="2"></rect>
+              <path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"></path>
+            </svg>
+          </span>
+          <span class="nav-text">
+            <span class="nav-label">Gõ chữ &amp; Radial</span>
+            <span class="nav-hint">Telex · Space×2 · Radial</span>
+          </span>
+        </button>
+
+        <button type="button" class="nav-btn" data-tab="voice" aria-current="false" data-testid="miti-voice-nav">
+          <span class="nav-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V5a3 3 0 0 1 3-3z"></path>
+              <path d="M5 12a7 7 0 0 0 14 0M12 20v3"></path>
+            </svg>
+          </span>
+          <span class="nav-text">
+            <span class="nav-label">Giọng nói &amp; Micro</span>
+            <span class="nav-hint">Mức âm · PTT · Whisper</span>
+          </span>
+        </button>
+      </nav>
+
+      <nav class="rail-bottom" aria-label="Cài đặt">
+        <button type="button" class="nav-btn" data-tab="settings" aria-current="false" data-testid="miti-settings-nav">
+          <span class="nav-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3.1"></circle>
+              <path d="M12 3.5v2.2M12 18.3v2.2M4.6 7.8l1.9 1.1M17.5 15.1l1.9 1.1M4.6 16.2l1.9-1.1M17.5 8.9l1.9-1.1"></path>
+            </svg>
+          </span>
+          <span class="nav-text">
+            <span class="nav-label">Cài đặt</span>
+            <span class="nav-hint">Muse · Gemini · Phím tắt</span>
+          </span>
+        </button>
+      </nav>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 id="page-title">Đọc chính tả &amp; Nhật ký</h1>
+          <span id="dictation-badge" class="status-chip" hidden></span>
+        </div>
+        <div class="topbar-right">
+          <div id="topbar-actions" class="page-actions" aria-label="Thao tác nhanh"></div>
+          <div class="win-controls">
+            <button type="button" id="win-min" class="win-btn" title="Thu nhỏ" aria-label="Thu nhỏ">
+              <svg viewBox="0 0 12 12" width="11" height="11"><path d="M2 6h8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"></path></svg>
+            </button>
+            <button type="button" id="win-max" class="win-btn" title="Phóng to / Khôi phục" aria-label="Phóng to">
+              <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1.4"></rect></svg>
+            </button>
+            <button type="button" id="win-close" class="win-btn close" title="Ẩn xuống khay hệ thống" aria-label="Ẩn cửa sổ">
+              <svg viewBox="0 0 12 12" width="11" height="11"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"></path></svg>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main id="page-root" class="page-root" tabindex="-1"></main>
+
+      <footer class="statusbar" aria-label="Thanh trạng thái">
+        <button type="button" id="privacy-toggle" class="privacy-toggle" aria-pressed="false" data-testid="miti-privacy-toggle">
+          <span class="pt-switch" aria-hidden="true"><span class="pt-knob"></span></span>
+          <span class="pt-text">
+            <span class="pt-title">Riêng tư</span>
+            <span class="pt-sub" id="privacy-sub">Tắt · AI sửa câu bật</span>
+          </span>
+        </button>
+
+        <div class="lights" role="status" aria-live="polite">
+          <span class="light" id="light-whisper" data-state="idle">
+            <span class="light-dot"></span><span class="light-label">Whisper</span><span class="light-note" id="light-whisper-note">chờ</span>
+          </span>
+          <span class="light" id="light-muse" data-state="idle">
+            <span class="light-dot"></span><span class="light-label">Muse VM</span><span class="light-note" id="light-muse-note">chưa đăng nhập</span>
+          </span>
+          <span class="light" id="light-gemini" data-state="idle">
+            <span class="light-dot"></span><span class="light-label">Gemini</span><span class="light-note" id="light-gemini-note">chưa có khóa</span>
+          </span>
+        </div>
+
+        <div class="statusbar-actions">
+          <button type="button" id="muse-login-btn" class="bar-btn primary" data-testid="miti-open-muse">Đăng nhập Muse</button>
+          <button type="button" id="settings-btn" class="bar-btn icon-only" title="Cài đặt nhanh" aria-label="Cài đặt" data-testid="miti-settings-btn">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3.1"></circle>
+              <path d="M12 3.5v2.2M12 18.3v2.2M4.6 7.8l1.9 1.1M17.5 15.1l1.9 1.1M4.6 16.2l1.9-1.1M17.5 8.9l1.9-1.1"></path>
+            </svg>
+          </button>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <div id="modal-backdrop" class="modal-backdrop" hidden>
+    <div id="modal-box" class="modal-box" role="dialog" aria-modal="true"></div>
+  </div>
+
+  <div id="toast-region" class="toast-region" aria-live="polite"></div>
+
+  <script src="./api.js"></script>
+  <script src="./recorder.js"></script>
+  <script src="./pages/dictation.js"></script>
+  <script src="./pages/transform.js"></script>
+  <script src="./pages/dictionary.js"></script>
+  <script src="./pages/typing.js"></script>
+  <script src="./pages/voice.js"></script>
+  <script src="./pages/settings.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

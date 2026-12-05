@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 93 36" width="93" height="36">
+  <title>MiTi</title>
+  <g fill="none" stroke="#dff8f2" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M5 28V9l10 13L26 6v22"/>
+    <path d="M39 18v8q0 4 4 4"/>
+    <path d="M50 12q11-6 24-3M62 9v20"/>
+    <path d="M82 17v8q0 4 5 4"/>
+  </g>
+  <g fill="#74e5c5">
+    <circle cx="39" cy="10" r="2.7"/>
+    <circle cx="82" cy="9" r="2.7"/>
+  </g>
+</svg>

@@ -1,0 +1,990 @@
+{
+  "syllables": [
+    {
+      "w": "được",
+      "invalid": false
+    },
+    {
+      "w": "Được",
+      "invalid": false
+    },
+    {
+      "w": "ĐƯỢC",
+      "invalid": false
+    },
+    {
+      "w": "đuoc",
+      "invalid": true
+    },
+    {
+      "w": "Đuoc",
+      "invalid": true
+    },
+    {
+      "w": "ĐUOC",
+      "invalid": true
+    },
+    {
+      "w": "dươc",
+      "invalid": false
+    },
+    {
+      "w": "Dươc",
+      "invalid": false
+    },
+    {
+      "w": "DƯƠC",
+      "invalid": false
+    },
+    {
+      "w": "tơ",
+      "invalid": false
+    },
+    {
+      "w": "Tơ",
+      "invalid": false
+    },
+    {
+      "w": "TƠ",
+      "invalid": false
+    },
+    {
+      "w": "bơ",
+      "invalid": false
+    },
+    {
+      "w": "Bơ",
+      "invalid": false
+    },
+    {
+      "w": "BƠ",
+      "invalid": false
+    },
+    {
+      "w": "sửa",
+      "invalid": false
+    },
+    {
+      "w": "Sửa",
+      "invalid": false
+    },
+    {
+      "w": "SỬA",
+      "invalid": false
+    },
+    {
+      "w": "sưa",
+      "invalid": false
+    },
+    {
+      "w": "Sưa",
+      "invalid": false
+    },
+    {
+      "w": "SƯA",
+      "invalid": false
+    },
+    {
+      "w": "tôi",
+      "invalid": false
+    },
+    {
+      "w": "Tôi",
+      "invalid": false
+    },
+    {
+      "w": "TÔI",
+      "invalid": false
+    },
+    {
+      "w": "mình",
+      "invalid": false
+    },
+    {
+      "w": "Mình",
+      "invalid": false
+    },
+    {
+      "w": "MÌNH",
+      "invalid": false
+    },
+    {
+      "w": "không",
+      "invalid": false
+    },
+    {
+      "w": "Không",
+      "invalid": false
+    },
+    {
+      "w": "KHÔNG",
+      "invalid": false
+    },
+    {
+      "w": "tiếng",
+      "invalid": false
+    },
+    {
+      "w": "Tiếng",
+      "invalid": false
+    },
+    {
+      "w": "TIẾNG",
+      "invalid": false
+    },
+    {
+      "w": "việt",
+      "invalid": false
+    },
+    {
+      "w": "Việt",
+      "invalid": false
+    },
+    {
+      "w": "VIỆT",
+      "invalid": false
+    },
+    {
+      "w": "người",
+      "invalid": false
+    },
+    {
+      "w": "Người",
+      "invalid": false
+    },
+    {
+      "w": "NGƯỜI",
+      "invalid": false
+    },
+    {
+      "w": "nghìn",
+      "invalid": false
+    },
+    {
+      "w": "Nghìn",
+      "invalid": false
+    },
+    {
+      "w": "NGHÌN",
+      "invalid": false
+    },
+    {
+      "w": "ghê",
+      "invalid": false
+    },
+    {
+      "w": "Ghê",
+      "invalid": false
+    },
+    {
+      "w": "GHÊ",
+      "invalid": false
+    },
+    {
+      "w": "gì",
+      "invalid": false
+    },
+    {
+      "w": "Gì",
+      "invalid": false
+    },
+    {
+      "w": "GÌ",
+      "invalid": false
+    },
+    {
+      "w": "gìn",
+      "invalid": false
+    },
+    {
+      "w": "Gìn",
+      "invalid": false
+    },
+    {
+      "w": "GÌN",
+      "invalid": false
+    },
+    {
+      "w": "giếng",
+      "invalid": false
+    },
+    {
+      "w": "Giếng",
+      "invalid": false
+    },
+    {
+      "w": "GIẾNG",
+      "invalid": false
+    },
+    {
+      "w": "quý",
+      "invalid": false
+    },
+    {
+      "w": "Quý",
+      "invalid": false
+    },
+    {
+      "w": "QUÝ",
+      "invalid": false
+    },
+    {
+      "w": "qua",
+      "invalid": false
+    },
+    {
+      "w": "Qua",
+      "invalid": false
+    },
+    {
+      "w": "QUA",
+      "invalid": false
+    },
+    {
+      "w": "yêu",
+      "invalid": false
+    },
+    {
+      "w": "Yêu",
+      "invalid": false
+    },
+    {
+      "w": "YÊU",
+      "invalid": false
+    },
+    {
+      "w": "ưu",
+      "invalid": false
+    },
+    {
+      "w": "Ưu",
+      "invalid": false
+    },
+    {
+      "w": "ƯU",
+      "invalid": false
+    },
+    {
+      "w": "ươu",
+      "invalid": false
+    },
+    {
+      "w": "Ươu",
+      "invalid": false
+    },
+    {
+      "w": "ƯƠU",
+      "invalid": false
+    },
+    {
+      "w": "khuya",
+      "invalid": false
+    },
+    {
+      "w": "Khuya",
+      "invalid": false
+    },
+    {
+      "w": "KHUYA",
+      "invalid": false
+    },
+    {
+      "w": "khoẻ",
+      "invalid": false
+    },
+    {
+      "w": "Khoẻ",
+      "invalid": false
+    },
+    {
+      "w": "KHOẺ",
+      "invalid": false
+    },
+    {
+      "w": "nước",
+      "invalid": false
+    },
+    {
+      "w": "Nước",
+      "invalid": false
+    },
+    {
+      "w": "NƯỚC",
+      "invalid": false
+    },
+    {
+      "w": "bạn",
+      "invalid": false
+    },
+    {
+      "w": "Bạn",
+      "invalid": false
+    },
+    {
+      "w": "BẠN",
+      "invalid": false
+    },
+    {
+      "w": "bán",
+      "invalid": false
+    },
+    {
+      "w": "Bán",
+      "invalid": false
+    },
+    {
+      "w": "BÁN",
+      "invalid": false
+    },
+    {
+      "w": "nam",
+      "invalid": false
+    },
+    {
+      "w": "Nam",
+      "invalid": false
+    },
+    {
+      "w": "NAM",
+      "invalid": false
+    },
+    {
+      "w": "cát",
+      "invalid": false
+    },
+    {
+      "w": "Cát",
+      "invalid": false
+    },
+    {
+      "w": "CÁT",
+      "invalid": false
+    },
+    {
+      "w": "cạc",
+      "invalid": false
+    },
+    {
+      "w": "Cạc",
+      "invalid": false
+    },
+    {
+      "w": "CẠC",
+      "invalid": false
+    },
+    {
+      "w": "đêm",
+      "invalid": false
+    },
+    {
+      "w": "Đêm",
+      "invalid": false
+    },
+    {
+      "w": "ĐÊM",
+      "invalid": false
+    },
+    {
+      "w": "nhanh",
+      "invalid": false
+    },
+    {
+      "w": "Nhanh",
+      "invalid": false
+    },
+    {
+      "w": "NHANH",
+      "invalid": false
+    },
+    {
+      "w": "xanh",
+      "invalid": false
+    },
+    {
+      "w": "Xanh",
+      "invalid": false
+    },
+    {
+      "w": "XANH",
+      "invalid": false
+    },
+    {
+      "w": "hoạch",
+      "invalid": false
+    },
+    {
+      "w": "Hoạch",
+      "invalid": false
+    },
+    {
+      "w": "HOẠCH",
+      "invalid": false
+    },
+    {
+      "w": "huỳnh",
+      "invalid": false
+    },
+    {
+      "w": "Huỳnh",
+      "invalid": false
+    },
+    {
+      "w": "HUỲNH",
+      "invalid": false
+    },
+    {
+      "w": "kính",
+      "invalid": false
+    },
+    {
+      "w": "Kính",
+      "invalid": false
+    },
+    {
+      "w": "KÍNH",
+      "invalid": false
+    },
+    {
+      "w": "máy",
+      "invalid": false
+    },
+    {
+      "w": "Máy",
+      "invalid": false
+    },
+    {
+      "w": "MÁY",
+      "invalid": false
+    },
+    {
+      "w": "ai",
+      "invalid": false
+    },
+    {
+      "w": "Ai",
+      "invalid": false
+    },
+    {
+      "w": "AI",
+      "invalid": false
+    },
+    {
+      "w": "api",
+      "invalid": true
+    },
+    {
+      "w": "Api",
+      "invalid": true
+    },
+    {
+      "w": "API",
+      "invalid": true
+    },
+    {
+      "w": "ui",
+      "invalid": false
+    },
+    {
+      "w": "Ui",
+      "invalid": false
+    },
+    {
+      "w": "UI",
+      "invalid": false
+    },
+    {
+      "w": "uua",
+      "invalid": true
+    },
+    {
+      "w": "Uua",
+      "invalid": true
+    },
+    {
+      "w": "UUA",
+      "invalid": true
+    },
+    {
+      "w": "brơ",
+      "invalid": true
+    },
+    {
+      "w": "Brơ",
+      "invalid": true
+    },
+    {
+      "w": "BRƠ",
+      "invalid": true
+    },
+    {
+      "w": "zơ",
+      "invalid": true
+    },
+    {
+      "w": "Zơ",
+      "invalid": true
+    },
+    {
+      "w": "ZƠ",
+      "invalid": true
+    },
+    {
+      "w": "pomt",
+      "invalid": true
+    },
+    {
+      "w": "Pomt",
+      "invalid": true
+    },
+    {
+      "w": "POMT",
+      "invalid": true
+    },
+    {
+      "w": "prompt",
+      "invalid": true
+    },
+    {
+      "w": "Prompt",
+      "invalid": true
+    },
+    {
+      "w": "PROMPT",
+      "invalid": true
+    },
+    {
+      "w": "suaw",
+      "invalid": true
+    },
+    {
+      "w": "Suaw",
+      "invalid": true
+    },
+    {
+      "w": "SUAW",
+      "invalid": true
+    },
+    {
+      "w": "fps",
+      "invalid": true
+    },
+    {
+      "w": "Fps",
+      "invalid": true
+    },
+    {
+      "w": "FPS",
+      "invalid": true
+    },
+    {
+      "w": "hello",
+      "invalid": true
+    },
+    {
+      "w": "Hello",
+      "invalid": true
+    },
+    {
+      "w": "HELLO",
+      "invalid": true
+    },
+    {
+      "w": "english",
+      "invalid": true
+    },
+    {
+      "w": "English",
+      "invalid": true
+    },
+    {
+      "w": "ENGLISH",
+      "invalid": true
+    },
+    {
+      "w": "fpt",
+      "invalid": true
+    },
+    {
+      "w": "Fpt",
+      "invalid": true
+    },
+    {
+      "w": "FPT",
+      "invalid": true
+    },
+    {
+      "w": "xyz",
+      "invalid": true
+    },
+    {
+      "w": "Xyz",
+      "invalid": true
+    },
+    {
+      "w": "XYZ",
+      "invalid": true
+    },
+    {
+      "w": "dd",
+      "invalid": true
+    },
+    {
+      "w": "Dd",
+      "invalid": true
+    },
+    {
+      "w": "DD",
+      "invalid": true
+    },
+    {
+      "w": "zz",
+      "invalid": true
+    },
+    {
+      "w": "Zz",
+      "invalid": true
+    },
+    {
+      "w": "ZZ",
+      "invalid": true
+    },
+    {
+      "w": "abc",
+      "invalid": true
+    },
+    {
+      "w": "Abc",
+      "invalid": true
+    },
+    {
+      "w": "ABC",
+      "invalid": true
+    },
+    {
+      "w": "aaa",
+      "invalid": true
+    },
+    {
+      "w": "Aaa",
+      "invalid": true
+    },
+    {
+      "w": "AAA",
+      "invalid": true
+    },
+    {
+      "w": "ngê",
+      "invalid": true
+    },
+    {
+      "w": "Ngê",
+      "invalid": true
+    },
+    {
+      "w": "NGÊ",
+      "invalid": true
+    },
+    {
+      "w": "kêc",
+      "invalid": false
+    },
+    {
+      "w": "Kêc",
+      "invalid": false
+    },
+    {
+      "w": "KÊC",
+      "invalid": false
+    },
+    {
+      "w": "cê",
+      "invalid": true
+    },
+    {
+      "w": "Cê",
+      "invalid": true
+    },
+    {
+      "w": "CÊ",
+      "invalid": true
+    },
+    {
+      "w": "gê",
+      "invalid": true
+    },
+    {
+      "w": "Gê",
+      "invalid": true
+    },
+    {
+      "w": "GÊ",
+      "invalid": true
+    },
+    {
+      "w": "ngha",
+      "invalid": true
+    },
+    {
+      "w": "Ngha",
+      "invalid": true
+    },
+    {
+      "w": "NGHA",
+      "invalid": true
+    },
+    {
+      "w": "ànà",
+      "invalid": true
+    },
+    {
+      "w": "Ànà",
+      "invalid": true
+    },
+    {
+      "w": "ÀNÀ",
+      "invalid": true
+    },
+    {
+      "w": "bàngt",
+      "invalid": true
+    },
+    {
+      "w": "Bàngt",
+      "invalid": true
+    },
+    {
+      "w": "BÀNGT",
+      "invalid": true
+    },
+    {
+      "w": "đìnhh",
+      "invalid": true
+    },
+    {
+      "w": "Đìnhh",
+      "invalid": true
+    },
+    {
+      "w": "ĐÌNHH",
+      "invalid": true
+    },
+    {
+      "w": "uốnch",
+      "invalid": true
+    },
+    {
+      "w": "Uốnch",
+      "invalid": true
+    },
+    {
+      "w": "UỐNCH",
+      "invalid": true
+    },
+    {
+      "w": "àc",
+      "invalid": true
+    },
+    {
+      "w": "Àc",
+      "invalid": true
+    },
+    {
+      "w": "ÀC",
+      "invalid": true
+    },
+    {
+      "w": "àp",
+      "invalid": true
+    },
+    {
+      "w": "Àp",
+      "invalid": true
+    },
+    {
+      "w": "ÀP",
+      "invalid": true
+    },
+    {
+      "w": "ềt",
+      "invalid": true
+    },
+    {
+      "w": "Ềt",
+      "invalid": true
+    },
+    {
+      "w": "ỀT",
+      "invalid": true
+    }
+  ],
+  "rescue": [
+    {
+      "raw": "brow",
+      "word": "brơ",
+      "hasTarget": false,
+      "ide": false,
+      "expect": true
+    },
+    {
+      "raw": "brow",
+      "word": "brơ",
+      "hasTarget": false,
+      "ide": true,
+      "expect": false
+    },
+    {
+      "raw": "brow",
+      "word": "brơ",
+      "hasTarget": true,
+      "ide": false,
+      "expect": false
+    },
+    {
+      "raw": "zow",
+      "word": "zơ",
+      "hasTarget": false,
+      "ide": false,
+      "expect": true
+    },
+    {
+      "raw": "zow",
+      "word": "zơ",
+      "hasTarget": false,
+      "ide": true,
+      "expect": false
+    },
+    {
+      "raw": "zow",
+      "word": "zơ",
+      "hasTarget": true,
+      "ide": false,
+      "expect": false
+    },
+    {
+      "raw": "duowc",
+      "word": "dươc",
+      "hasTarget": false,
+      "ide": false,
+      "expect": false
+    },
+    {
+      "raw": "duowc",
+      "word": "dươc",
+      "hasTarget": false,
+      "ide": true,
+      "expect": false
+    },
+    {
+      "raw": "duowc",
+      "word": "dươc",
+      "hasTarget": true,
+      "ide": false,
+      "expect": false
+    },
+    {
+      "raw": "tow",
+      "word": "tơ",
+      "hasTarget": false,
+      "ide": false,
+      "expect": false
+    },
+    {
+      "raw": "tow",
+      "word": "tơ",
+      "hasTarget": false,
+      "ide": true,
+      "expect": false
+    },
+    {
+      "raw": "tow",
+      "word": "tơ",
+      "hasTarget": true,
+      "ide": false,
+      "expect": false
+    },
+    {
+      "raw": "bow",
+      "word": "bơ",
+      "hasTarget": false,
+      "ide": false,
+      "expect": false
+    },
+    {
+      "raw": "bow",
+      "word": "bơ",
+      "hasTarget": false,
+      "ide": true,
+      "expect": false
+    },
+    {
+      "raw": "bow",
+      "word": "bơ",
+      "hasTarget": true,
+      "ide": false,
+      "expect": false
+    },
+    {
+      "raw": "suaw",
+      "word": "sưa",
+      "hasTarget": false,
+      "ide": false,
+      "expect": false
+    },
+    {
+      "raw": "suaw",
+      "word": "sưa",
+      "hasTarget": false,
+      "ide": true,
+      "expect": false
+    },
+    {
+      "raw": "suaw",
+      "word": "sưa",
+      "hasTarget": true,
+      "ide": false,
+      "expect": false
+    },
+    {
+      "raw": "bo",
+      "word": "bơ",
+      "hasTarget": false,
+      "ide": false,
+      "expect": false
+    },
+    {
+      "raw": "bo",
+      "word": "bơ",
+      "hasTarget": false,
+      "ide": true,
+      "expect": false
+    },
+    {
+      "raw": "bo",
+      "word": "bơ",
+      "hasTarget": true,
+      "ide": false,
+      "expect": false
+    },
+    {
+      "raw": "abc1",
+      "word": "brơ",
+      "hasTarget": false,
+      "ide": false,
+      "expect": false
+    },
+    {
+      "raw": "abc1",
+      "word": "brơ",
+      "hasTarget": false,
+      "ide": true,
+      "expect": false
+    },
+    {
+      "raw": "abc1",
+      "word": "brơ",
+      "hasTarget": true,
+      "ide": false,
+      "expect": false
+    }
+  ]
+}

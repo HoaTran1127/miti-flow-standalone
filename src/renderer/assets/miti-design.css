@@ -1,0 +1,129 @@
+/* MiTi Flow · Tide identity design tokens. Embedded locally; zero remote fonts or artwork. */
+:root, [data-theme="light"] {
+  --miti-bg: #eef4f5;
+  --miti-panel: #ffffff;
+  --miti-raised: #f5f9fa;
+  --miti-line: #d5e3e6;
+  --miti-ink: #152d38;
+  --miti-muted: #526d79;
+  --miti-accent: #087e80;
+  --miti-accent-hover: #06686a;
+  --miti-accent-ink: #ffffff;
+  --miti-tint: #ddf4ee;
+  --miti-rail: #102a36;
+  --miti-rail-hover: #203d4a;
+  --miti-rail-ink: #c5d9df;
+  --miti-rail-active-ink: #edf8fa;
+  --miti-danger: #b93822;
+  --miti-danger-bg: #fdebe7;
+  --miti-warn: #8a5600;
+  --miti-warn-bg: #fff5e0;
+  --miti-ok: #0e7054;
+  --miti-ok-bg: #ddf4ee;
+  --miti-shadow: 0 6px 22px rgba(13, 40, 51, 0.08);
+  --miti-shadow-lg: 0 20px 56px rgba(13, 40, 51, 0.16);
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --miti-bg: #0d1b24;
+  --miti-panel: #142832;
+  --miti-raised: #1b333e;
+  --miti-line: #2b4753;
+  --miti-ink: #e5f1f3;
+  --miti-muted: #a0b8c2;
+  --miti-accent: #6ce3c2;
+  --miti-accent-hover: #8beccf;
+  --miti-accent-ink: #0d2829;
+  --miti-tint: #203f40;
+  --miti-rail: #09151c;
+  --miti-rail-hover: #17303d;
+  --miti-rail-ink: #a8c2cc;
+  --miti-rail-active-ink: #edf8fa;
+  --miti-danger: #ff9c8a;
+  --miti-danger-bg: #461f1a;
+  --miti-warn: #ffd27d;
+  --miti-warn-bg: #3b2b10;
+  --miti-ok: #79e6c4;
+  --miti-ok-bg: #163b34;
+  --miti-shadow: 0 8px 26px rgba(0, 0, 0, 0.35);
+  --miti-shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.5);
+  color-scheme: dark;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  background: var(--miti-bg);
+  color: var(--miti-ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+button, input, textarea, select {
+  font-family: inherit;
+  font-size: inherit;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--miti-accent);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: rgba(64, 191, 168, 0.38);
+  color: var(--miti-ink);
+}
+
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+textarea,
+select {
+  background: var(--miti-raised);
+  color: var(--miti-ink);
+  border: 1px solid var(--miti-line);
+  border-radius: 8px;
+  padding: 7px 10px;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--miti-muted);
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--miti-accent);
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(109, 147, 151, 0.4);
+  border-radius: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}

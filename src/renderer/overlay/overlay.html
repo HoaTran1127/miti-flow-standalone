@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'none';">
+  <title>MiTi Flow · Overlay</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      overflow: hidden;
+      font: 13px/1.46 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+      color: #151c2d;
+      -webkit-user-select: none;
+      cursor: default;
+      -webkit-font-smoothing: antialiased;
+    }
+    body { padding: 8px 12px 14px; box-sizing: border-box; }
+    #card {
+      box-sizing: border-box;
+      width: 100%;
+      --surface-alpha: .7;
+      padding: 11px 13px;
+      border-radius: 20px;
+      background: rgb(239 243 252 / var(--surface-alpha));
+      color: #151c2d;
+      border: 1px solid rgb(255 255 255 / .62);
+      box-shadow: inset 0 1px 0 #ffffff80, 0 5px 12px #17213a26;
+      opacity: 0;
+      transform: translateY(4px);
+      transition: opacity .14s ease, transform .14s ease;
+    }
+    #card.on { opacity: 1; transform: none; }
+    #card.warn { border-color: #f2b8a8; }
+    #h {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: -4px 0 8px;
+      padding: 3px 0 7px;
+      min-height: 20px;
+      border-bottom: 1px solid #26344f20;
+    }
+    #lg {
+      width: 16px;
+      height: 16px;
+      border-radius: 5px;
+      padding: 2px;
+      background: #f3f1eb;
+      border: 1px solid #e6e4dc;
+      object-fit: contain;
+      display: none;
+      flex: 0 0 16px;
+    }
+    #lg.on { display: block; }
+    #lgm {
+      width: 20px;
+      height: 20px;
+      border-radius: 7px;
+      background: #e7edf7;
+      color: #223453;
+      font-size: 10.5px;
+      font-weight: 700;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      flex: 0 0 20px;
+    }
+    #lgm.on { display: flex; }
+    #k {
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: -.01em;
+      color: #151c2d;
+      min-width: 0;
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    #h::after {
+      content: "";
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #18a558;
+      flex: 0 0 7px;
+    }
+    #card.p-draft #h::after, #card.p-waiting #h::after, #card.p-recording #h::after { background: #0a84ff; }
+    #card.p-muse #h::after, #card.p-typing #h::after { background: #087e80; }
+    #card.warn #h::after { background: #ff6c4c; }
+    #card.review #h::after { display: none; }
+    #t {
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-size: 13.5px;
+      line-height: 1.48;
+      font-weight: 600;
+      color: #151c2d;
+      max-height: 84px;
+      overflow: hidden;
+    }
+    #t.dim { color: #35445b; }
+    #m {
+      margin-top: 5px;
+      font-size: 11px;
+      line-height: 1.35;
+      color: #35445b;
+    }
+    #m:empty { display: none; }
+    #card.warn #m { color: #9c341d; font-weight: 600; }
+    #compare, #actions, #changes { display: none; }
+    #appearance, #close-card { display: none; }
+    #appearance-settings {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      margin: 0 0 8px;
+      padding: 5px 8px;
+      background: #f7f9fdbb;
+      border-radius: 9px;
+      color: #25354e;
+      font-weight: 600;
+    }
+    #appearance-settings[hidden] { display: none; }
+    #appearance-settings input { flex: 1; min-width: 55px; accent-color: #415776; cursor: pointer; }
+    #card.review {
+      padding: 9px 11px;
+      max-height: 196px;
+      border-radius: 16px;
+      overflow: auto;
+    }
+    #card.review #h { margin: -3px 0 6px; padding: 2px 0 5px; }
+    #card.review #k { font-size: 12px; }
+    #card.review.has-diff #compare { display: none; }
+    #card.review #compare {
+      display: block;
+      background: #f7f9fd99;
+      border: 1px solid #ffffffa0;
+      border-radius: 10px;
+      padding: 5px 8px;
+      margin: 0 0 5px;
+    }
+    #compare > div:first-child { font-size: 10px; font-weight: 600; letter-spacing: .01em; color: #35445b; margin-bottom: 2px; }
+    #card.review #draft {
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-size: 12px;
+      line-height: 1.45;
+      max-height: 36px;
+      overflow: auto;
+      -webkit-user-select: text;
+      color: #35445b;
+    }
+    #card.review #changes {
+      display: block;
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: #35445b;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 34px;
+      overflow: auto;
+      margin: 0 0 5px;
+    }
+    #card.review #changes:empty { display: none; }
+    #card.review del { background: #f1dfe4; color: #633948; text-decoration: line-through; border-radius: 4px; padding: 1px 5px; }
+    #card.review mark { background: #d2f1e7; color: #244941; font-weight: 600; border-radius: 4px; padding: 1px 6px; }
+    #card.review #t {
+      font-size: 13px;
+      line-height: 1.5;
+      font-weight: 600;
+      color: #151c2d;
+      max-height: 39px;
+      overflow: auto;
+      -webkit-user-select: text;
+      padding: 5px 9px;
+      border-radius: 10px;
+      background: #f7f9fd99;
+      border: 1px solid #ffffffa0;
+      border-left: 3px solid #087e80;
+    }
+    #card.review #m { font-size: 10.5px; line-height: 1.3; color: #35445b; margin-top: 5px; }
+    #card.review #actions { display: flex; gap: 5px; margin-top: 7px; }
+    button {
+      font: 600 11.5px/1.3 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+      min-height: 27px;
+      padding: 4px 8px;
+      border-radius: 9px;
+      background: #f7f9fdea;
+      border: 1px solid #ffffff;
+      color: #25354e;
+      cursor: pointer;
+      min-width: 0;
+      transition: background .12s ease, border-color .12s ease;
+    }
+    button:hover:not(:disabled) { background: #ffffff; color: #151c2d; }
+    #card.review #actions button { flex: 1 1 auto; }
+    #card.review #actions #dismiss, #card.review #actions #next { flex: 0 0 auto; background: transparent; border-color: transparent; color: #34425b; }
+    #card.review #actions #dismiss:hover:not(:disabled), #card.review #actions #next:hover:not(:disabled) { background: #f7f9fdda; color: #151c2d; }
+    #card.review #apply:not(:disabled), #card.review #apply:disabled + #copy { background: #283955; border-color: #283955; color: #ffffff; }
+    #card.review #apply:not(:disabled):hover, #card.review #apply:disabled + #copy:hover { background: #3c5072; border-color: #3c5072; }
+    #card.review #apply:disabled { display: none; }
+    #card.review #next:disabled { display: none; }
+    #card.review #appearance, #card.review #close-card {
+      display: grid;
+      place-items: center;
+      width: 23px;
+      height: 23px;
+      min-height: 0;
+      padding: 0;
+      border-radius: 9px;
+      font-size: 15px;
+      line-height: 1;
+    }
+    button:focus-visible { outline: 2px solid #087e80; outline-offset: 2px; }
+    button:disabled { opacity: .4; cursor: default; }
+    ::-webkit-scrollbar { width: 4px; }
+    ::-webkit-scrollbar-thumb { background: #cfcdc4; border-radius: 8px; }
+    @media (prefers-reduced-motion: reduce) { #card { transition: none; } }
+  </style>
+</head>
+<body>
+  <div id="card">
+    <div id="h">
+      <img id="lg" alt="">
+      <div id="lgm">Mi</div>
+      <div id="k"></div>
+      <button id="appearance" type="button" title="Chỉnh độ trong suốt" aria-label="Chỉnh độ trong suốt" aria-expanded="false">◐</button>
+      <button id="close-card" type="button" title="Đóng gợi ý" aria-label="Đóng gợi ý">×</button>
+    </div>
+    <label id="appearance-settings" hidden>
+      Độ trong suốt
+      <input id="transparency" type="range" min="0" max="55" step="1" aria-label="Độ trong suốt">
+      <output id="transparency-value" for="transparency"></output>
+    </label>
+    <div id="t"></div>
+    <div id="m"></div>
+  </div>
+  <script src="./overlay.js"></script>
+</body>
+</html>

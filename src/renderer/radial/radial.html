@@ -1,0 +1,482 @@
+<!doctype html>
+<html data-theme="light" lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'none';">
+  <title>MiTi Flow · Chuyển nhanh AI</title>
+  <style>
+    :root, [data-theme="light"] {
+      --band: rgba(250, 251, 254, 0.96);
+      --band-line: rgba(15, 23, 42, 0.08);
+      --hi: transparent;
+      --shadow: rgba(15, 23, 42, 0.14);
+      --btn: rgba(15, 23, 42, 0.045);
+      --btn-act: #FFFFFF;
+      --btn-act-shadow: 0 4px 12px rgba(15, 23, 42, 0.16), 0 1px 2px rgba(15, 23, 42, 0.1);
+      --text: #1E293B;
+      --muted: rgba(30, 41, 59, 0.62);
+      --pill: rgba(255, 255, 255, 0.96);
+      --pill-line: rgba(15, 23, 42, 0.08);
+      --pill-shadow: 0 6px 16px rgba(15, 23, 42, 0.12);
+      --x-bg: rgba(255, 255, 255, 0.96);
+      --x-fg: rgba(30, 41, 59, 0.72);
+      --flash: rgba(255, 255, 255, 0.9);
+      --panel: rgba(250, 251, 254, 0.98);
+      --panel-line: rgba(15, 23, 42, 0.09);
+      --field: rgba(15, 23, 42, 0.05);
+      --field-line: rgba(15, 23, 42, 0.14);
+      --accent: #087e80;
+    }
+    [data-theme="dark"] {
+      --band: rgba(22, 24, 32, 0.95);
+      --band-line: rgba(255, 255, 255, 0.12);
+      --hi: transparent;
+      --shadow: rgba(0, 0, 0, 0.45);
+      --btn: rgba(255, 255, 255, 0.06);
+      --btn-act: rgba(255, 255, 255, 0.14);
+      --btn-act-shadow: 0 4px 12px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+      --text: #F8FAFC;
+      --muted: rgba(248, 250, 252, 0.66);
+      --pill: rgba(24, 26, 34, 0.96);
+      --pill-line: rgba(255, 255, 255, 0.12);
+      --pill-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
+      --x-bg: rgba(32, 35, 46, 0.96);
+      --x-fg: rgba(248, 250, 252, 0.78);
+      --flash: rgba(255, 255, 255, 0.35);
+      --panel: rgba(22, 24, 32, 0.97);
+      --panel-line: rgba(255, 255, 255, 0.12);
+      --field: rgba(255, 255, 255, 0.07);
+      --field-line: rgba(255, 255, 255, 0.16);
+      --accent: #6ce3c2;
+    }
+    [data-theme="glass"] {
+      --band: rgba(255, 255, 255, 0.64);
+      --band-line: rgba(255, 255, 255, 0.72);
+      --hi: rgba(255, 255, 255, 0.85);
+      --shadow: rgba(15, 23, 42, 0.18);
+      --btn: rgba(255, 255, 255, 0.86);
+      --btn-act: #FFFFFF;
+      --btn-act-shadow: 0 4px 12px rgba(15, 23, 42, 0.18), 0 1px 2px rgba(15, 23, 42, 0.1);
+      --text: #1E293B;
+      --muted: rgba(30, 41, 59, 0.7);
+      --pill: rgba(255, 255, 255, 0.86);
+      --pill-line: rgba(255, 255, 255, 0.72);
+      --pill-shadow: 0 6px 16px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+      --x-bg: rgba(255, 255, 255, 0.86);
+      --x-fg: rgba(30, 41, 59, 0.75);
+      --flash: rgba(255, 255, 255, 0.95);
+      --panel: rgba(255, 255, 255, 0.92);
+      --panel-line: rgba(255, 255, 255, 0.75);
+      --field: rgba(255, 255, 255, 0.9);
+      --field-line: rgba(15, 23, 42, 0.14);
+      --accent: #087e80;
+    }
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      background: transparent;
+      overflow: hidden;
+      user-select: none;
+      font: 12px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
+    }
+    #ring {
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+      pointer-events: none;
+      will-change: opacity;
+      transition: opacity 120ms ease-out;
+    }
+    #ring.on { opacity: 1; }
+    #fan, #ctl, #foot {
+      will-change: transform, opacity;
+      transition: opacity 160ms ease-out, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    #fan {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 300px;
+      height: 300px;
+      transform-origin: 150px 178px;
+    }
+    #ring.on #fan { animation: fanin 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+    @keyframes fanin { from { transform: translateY(10px) scale(0.88); opacity: 0; } }
+    #arc {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 300px;
+      height: 300px;
+      overflow: visible;
+      pointer-events: none;
+      filter: drop-shadow(0 6px 12px var(--shadow));
+    }
+    #arc path { fill: none; stroke-linecap: round; }
+    #arcLine { stroke: var(--band-line); stroke-width: 56; }
+    #arcBand { stroke: var(--band); stroke-width: 54; pointer-events: stroke; }
+    #arcHi { stroke: var(--hi); stroke-width: 1; }
+    .card {
+      position: absolute;
+      border-radius: 50%;
+      cursor: pointer;
+      pointer-events: auto;
+      will-change: transform, opacity;
+      transform: translate(var(--x), var(--y));
+      transition: transform 200ms cubic-bezier(0.34, 1.4, 0.64, 1);
+    }
+    .card::before, .card::after, .card .fl {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      pointer-events: none;
+    }
+    .card::before { background: var(--btn); }
+    .card .bg {
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      background: var(--btn-act);
+      box-shadow: var(--btn-act-shadow);
+      opacity: 0;
+      transition: opacity 150ms ease-out;
+      pointer-events: none;
+    }
+    .card::after {
+      border: 1px solid var(--c1);
+      opacity: 0;
+      transition: opacity 150ms ease-out;
+    }
+    .card .fl { background: var(--flash); opacity: 0; }
+    .ico {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      will-change: opacity;
+      transition: opacity 150ms ease-out;
+    }
+    .ico svg { width: 56%; height: 56%; display: block; }
+    .lt {
+      width: 60%;
+      height: 60%;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 12px;
+      color: #fff;
+      background: linear-gradient(160deg, var(--c2), var(--c1));
+    }
+    #ring.on .card {
+      animation: btnin 200ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+      animation-delay: calc(40ms + var(--i) * 18ms);
+    }
+    @keyframes btnin { from { opacity: 0; transform: translate(var(--x), var(--y)) scale(0.6); } }
+    #ring.act .card .ico { opacity: 0.68; }
+    #ring.act .card.act { transform: translate(calc(var(--x) + var(--ux) * 9px), calc(var(--y) + var(--uy) * 9px)) scale(1.12); }
+    #ring.act .card.act .ico, #ring.act .card.act .bg, #ring.act .card.act::after { opacity: 1; }
+    #ring.on .card.pick .fl { animation: flash 110ms ease-out; }
+    @keyframes flash { 0% { opacity: 0; } 40% { opacity: 0.85; } 100% { opacity: 0; } }
+    body.busy .card { cursor: default; }
+    body.busy #ring .card:not(.act) .ico { opacity: 0.4; }
+    #label {
+      position: absolute;
+      left: 0;
+      width: 300px;
+      top: 134px;
+      display: flex;
+      justify-content: center;
+      pointer-events: none;
+      opacity: 0;
+      transform: translateY(4px);
+      will-change: transform, opacity;
+      transition: opacity 140ms ease-out, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    #ring.act #label { opacity: 1; transform: translateY(0); }
+    #lbl {
+      max-width: 130px;
+      box-sizing: border-box;
+      height: 22px;
+      line-height: 21px;
+      padding: 0 10px;
+      border-radius: 11px;
+      font-size: 11.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: var(--text);
+      background: var(--pill);
+      border: 1px solid var(--pill-line);
+      box-shadow: var(--pill-shadow);
+    }
+    #lbl::before {
+      content: "";
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      margin: 0 6px 1px 0;
+      border-radius: 50%;
+      background: var(--bc, #94A3B8);
+      vertical-align: middle;
+    }
+    #ctl {
+      position: absolute;
+      left: 0;
+      width: 300px;
+      top: 164px;
+      height: 28px;
+      display: flex;
+      justify-content: center;
+      gap: 8px;
+      pointer-events: none;
+    }
+    #ring.on #ctl { animation: fanin 180ms cubic-bezier(0.22, 1, 0.36, 1) 30ms backwards; }
+    .cb {
+      position: relative;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      padding: 0;
+      cursor: pointer;
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--x-bg);
+      color: var(--x-fg);
+      border: 1px solid var(--pill-line);
+      box-shadow: var(--pill-shadow);
+      will-change: transform;
+      transition: transform 160ms cubic-bezier(0.34, 1.4, 0.64, 1);
+    }
+    .cb:hover { transform: scale(1.1); }
+    .cb:active { transform: scale(0.94); }
+    .cb svg { width: 13px; height: 13px; display: block; }
+    #close svg { width: 10px; height: 10px; }
+    #thm .ti {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      opacity: 0;
+      transform: rotate(-40deg) scale(0.7);
+      transition: opacity 150ms ease-out, transform 220ms cubic-bezier(0.34, 1.4, 0.64, 1);
+    }
+    [data-theme="light"] #thm .ti-light,
+    [data-theme="dark"] #thm .ti-dark,
+    [data-theme="glass"] #thm .ti-glass { opacity: 1; transform: none; }
+    #foot {
+      position: absolute;
+      left: 0;
+      width: 300px;
+      top: 202px;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      gap: 5px;
+      pointer-events: none;
+    }
+    #ring.on #foot { animation: footin 180ms ease-out 60ms backwards; }
+    @keyframes footin { from { opacity: 0; transform: translateY(-4px); } }
+    #pv, #note {
+      box-sizing: border-box;
+      height: 22px;
+      line-height: 20px;
+      padding: 0 11px;
+      border-radius: 11px;
+      font-size: 11px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 220px;
+      background: var(--pill);
+      border: 1px solid var(--pill-line);
+      box-shadow: var(--pill-shadow);
+    }
+    #pv { color: var(--muted); }
+    #note { color: var(--text); }
+    #pv:empty, #note:empty { display: none; }
+    #note:not(:empty) ~ #pv { display: none; }
+    #ae {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      font-size: 11px;
+      line-height: 17px;
+      text-align: center;
+      font-weight: 700;
+      color: #fff;
+      background: var(--accent);
+      box-shadow: var(--pill-shadow);
+      display: none;
+    }
+    #ring.ae #ae { display: block; }
+    body.busy #note::before {
+      content: "";
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      margin: 0 6px 1px 0;
+      border-radius: 50%;
+      background: var(--bc, #94A3B8);
+      vertical-align: middle;
+      animation: dot 700ms ease-in-out infinite;
+    }
+    @keyframes dot { 50% { opacity: 0.3; } }
+
+    /* Mini Settings Overlay inside 300x300 window */
+    #mini {
+      position: absolute;
+      inset: 10px;
+      border-radius: 14px;
+      background: var(--panel);
+      border: 1px solid var(--panel-line);
+      box-shadow: var(--pill-shadow);
+      padding: 10px 12px;
+      display: none;
+      flex-direction: column;
+      gap: 7px;
+      pointer-events: auto;
+      overflow: hidden;
+    }
+    body.settings-open #ring { display: none; }
+    body.settings-open #mini { display: flex; }
+    .mh {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 700;
+      font-size: 12.5px;
+      padding-bottom: 5px;
+      border-bottom: 1px solid var(--panel-line);
+    }
+    .mh-btns { display: flex; gap: 4px; }
+    .mbtn {
+      font: inherit;
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--field-line);
+      background: var(--field);
+      color: var(--text);
+      cursor: pointer;
+    }
+    .mbtn.pri { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .mrow { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11.5px; }
+    .mcards { flex: 1 1 auto; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; padding-right: 2px; }
+    .mcard {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 6px;
+      border-radius: 7px;
+      background: var(--field);
+      font-size: 11.5px;
+    }
+    .mcard label { display: flex; align-items: center; gap: 5px; cursor: pointer; min-width: 0; flex: 1; }
+    .mcard span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .madd { display: flex; gap: 4px; }
+    .madd input {
+      min-width: 0;
+      flex: 1;
+      padding: 4px 6px;
+      border-radius: 6px;
+      border: 1px solid var(--field-line);
+      background: var(--field);
+      color: var(--text);
+      font-size: 11px;
+    }
+    #merr { font-size: 10.5px; color: #e05a47; min-height: 14px; }
+  </style>
+</head>
+<body>
+  <div id="ring">
+    <div id="fan">
+      <svg id="arc" viewBox="0 0 300 300" aria-hidden="true">
+        <path id="arcLine" d=""/>
+        <path id="arcBand" d=""/>
+        <path id="arcHi" d=""/>
+      </svg>
+      <div id="label"><div id="lbl"></div></div>
+    </div>
+    <div id="ctl">
+      <button id="thm" class="cb" type="button" aria-label="Đổi giao diện" title="Đổi giao diện (Sáng → Tối → Kính trong)">
+        <span class="ti ti-light">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+            <circle cx="8" cy="8" r="3"/>
+            <path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1"/>
+          </svg>
+        </span>
+        <span class="ti ti-dark">
+          <svg viewBox="0 0 16 16" fill="currentColor">
+            <path d="M13.6 10.2A6 6 0 0 1 5.8 2.4a6 6 0 1 0 7.8 7.8z"/>
+          </svg>
+        </span>
+        <span class="ti ti-glass">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">
+            <path d="M8 1.8l5.4 3.1v6.2L8 14.2l-5.4-3.1V4.9z"/>
+            <path d="M8 1.8v12.4M2.6 4.9l10.8 6.2" opacity="0.5"/>
+          </svg>
+        </span>
+      </button>
+      <button id="close" class="cb" type="button" aria-label="Đóng">
+        <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+          <path d="M2 2l6 6M8 2l-6 6"/>
+        </svg>
+      </button>
+      <button id="gear" class="cb" type="button" aria-label="Viết &amp; Sửa chữ" title="Cài đặt nhanh">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3">
+          <circle cx="8" cy="8" r="2.2"/>
+          <path d="M8 1.6l1 1.7 1.9-.5.5 1.9 1.7 1-1 1.7 1 1.7-1.7 1-.5 1.9-1.9-.5-1 1.7-1-1.7-1.9.5-.5-1.9-1.7-1 1-1.7-1-1.7 1.7-1 .5-1.9 1.9.5z" stroke-linejoin="round"/>
+        </svg>
+      </button>
+    </div>
+    <div id="foot">
+      <span id="ae" title="Tự dán &amp; nhấn Enter đang bật">↵</span>
+      <div id="note" role="status"></div>
+      <div id="pv"></div>
+    </div>
+  </div>
+
+  <div id="mini" role="dialog" aria-label="Cài đặt nhanh Radial Menu">
+    <div class="mh">
+      <span>Chuyển nhanh AI</span>
+      <div class="mh-btns">
+        <button id="mfull" class="mbtn" type="button">Mở Hub</button>
+        <button id="mback" class="mbtn" type="button">← Quay lại</button>
+      </div>
+    </div>
+    <div class="mrow">
+      <span>Giao diện</span>
+      <div class="mh-btns">
+        <button class="mbtn" data-mthm="light" type="button">Sáng</button>
+        <button class="mbtn" data-mthm="dark" type="button">Tối</button>
+        <button class="mbtn" data-mthm="glass" type="button">Kính</button>
+      </div>
+    </div>
+    <label class="mrow" style="cursor:pointer;">
+      <span>Tự nhấn Enter (↵) cho mọi app</span>
+      <input id="mall" type="checkbox">
+    </label>
+    <div id="mcards" class="mcards"></div>
+    <div class="madd">
+      <input id="mname" type="text" maxlength="24" placeholder="Tên (vd: Claude)">
+      <input id="mmatch" type="text" maxlength="80" placeholder=".exe hoặc từ tiêu đề">
+      <button id="maddbtn" class="mbtn pri" type="button">+</button>
+    </div>
+    <div id="merr" role="status"></div>
+  </div>
+
+  <script src="./radial.js"></script>
+</body>
+</html>

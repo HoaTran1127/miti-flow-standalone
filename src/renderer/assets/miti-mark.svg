@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 48 48">
+  <title>MiTi</title>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M7 33V15l10 14 11-18v26l12-16v12" stroke="#123440" stroke-width="8"/>
+    <path d="M7 33V15l10 14 11-18v26l12-16v12" stroke="#74e5c5" stroke-width="5"/>
+  </g>
+</svg>

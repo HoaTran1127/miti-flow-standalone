@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';">
+  <title>MiTi Flow · Sửa chính tả</title>
+  <style>
+    html, body {
+      margin: 0;
+      background: transparent;
+      overflow: hidden;
+    }
+    #b {
+      display: inline-block;
+      box-sizing: border-box;
+      max-width: 100%;
+      padding: 5px 11px;
+      border: 1px solid rgb(255 255 255 / .62);
+      border-radius: 15px;
+      box-shadow: inset 0 1px 0 #ffffff80;
+      font: 600 13px "Segoe UI Variable Text", "Segoe UI", sans-serif;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  </style>
+</head>
+<body>
+  <div id="b"></div>
+  <script>
+    window.__setBadge = function (text, bg, fg) {
+      var b = document.getElementById('b');
+      b.textContent = String(text || '');
+      if (bg) b.style.background = bg;
+      if (fg) b.style.color = fg;
+      return Math.ceil(b.getBoundingClientRect().width);
+    };
+  </script>
+</body>
+</html>
