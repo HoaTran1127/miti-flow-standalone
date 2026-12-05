@@ -9,7 +9,9 @@ const SAMPLE_RATE = 16000;
 const CHANNELS = 1;
 const BITS_PER_SAMPLE = 16;
 const MAX_PCM_BYTES = SAMPLE_RATE * 2 * 600; // 10 min safety cap (19.2 MB)
-const STOP_FLUSH_TIMEOUT_MS = 650;
+// [TAIL-PAD] Renderer giữ thu thêm 250 ms sau khi nhả phím rồi mới flush (khớp ~7 khung
+// post-release của bản gốc); cửa sổ chờ ở đây phải rộng hơn tail + thời gian flush worklet.
+const STOP_FLUSH_TIMEOUT_MS = 1100;
 
 const KEY_TO_VK = {
   ctrl: 17, control: 17, lctrl: 162, rctrl: 163,

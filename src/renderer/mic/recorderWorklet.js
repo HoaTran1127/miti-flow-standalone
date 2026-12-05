@@ -4,6 +4,11 @@
 // and emits 40 ms (640-sample) signed PCM16 little-endian chunks.
 const TARGET_SR = 16000;
 const CHUNK_SAMPLES = 640; // 40 ms @ 16000 Hz
+// [ANTI-ALIAS] Khi driver trả 44.1/48 kHz (Chromium bỏ qua sampleRate yêu cầu), phải lọc thông thấp
+// TRƯỚC khi giảm mẫu, nếu không mọi thành phần > 8 kHz gập xuống băng thoại thành méo răng cưa
+// (Whisper nghe lẫn). Hai tầng biquad Butterworth, cắt 0.45 × 16 kHz — trên giải thoại, dưới Nyquist.
+const AA_CUTOFF_HZ = TARGET_SR * 0.45;
+const AA_Q = Math.SQRT1_2;
 
 class RecorderProcessor extends AudioWorkletProcessor {
   constructor() {
@@ -18,6 +23,18 @@ class RecorderProcessor extends AudioWorkletProcessor {
     this.prevSample = 0;
     this.hasPrev = false;
 
+    // Two cascaded biquads (4th order) when downsampling; direct-form-II-transposed state.
+    this.aaOn = this.srcSampleRate > TARGET_SR + 1;
+    this.aaB0 = new Float64Array(2);
+    this.aaB1 = new Float64Array(2);
+    this.aaB2 = new Float64Array(2);
+    this.aaA1 = new Float64Array(2);
+    this.aaA2 = new Float64Array(2);
+    this.aaZ1 = new Float64Array(2);
+    this.aaZ2 = new Float64Array(2);
+    this.prevFiltered = 0;
+    this._designAntiAlias();
+
     this.port.onmessage = (ev) => {
       const msg = ev.data;
       if (msg === 'start') {
@@ -28,6 +45,9 @@ class RecorderProcessor extends AudioWorkletProcessor {
         this.phase = 0;
         this.prevSample = 0;
         this.hasPrev = false;
+        this.aaZ1[0] = this.aaZ1[1] = 0;
+        this.aaZ2[0] = this.aaZ2[1] = 0;
+        this.prevFiltered = 0;
       } else if (msg === 'stop') {
         if (this.active) {
           this.flushFinal();
@@ -36,6 +56,32 @@ class RecorderProcessor extends AudioWorkletProcessor {
         }
       }
     };
+  }
+
+  _designAntiAlias() {
+    if (!this.aaOn) return;
+    const w0 = (2 * Math.PI * AA_CUTOFF_HZ) / this.srcSampleRate;
+    const cosw = Math.cos(w0);
+    const alpha = Math.sin(w0) / (2 * AA_Q);
+    const a0 = 1 + alpha;
+    for (let s = 0; s < 2; s++) {
+      this.aaB0[s] = (1 - cosw) / 2 / a0;
+      this.aaB1[s] = (1 - cosw) / a0;
+      this.aaB2[s] = this.aaB0[s];
+      this.aaA1[s] = (-2 * cosw) / a0;
+      this.aaA2[s] = (1 - alpha) / a0;
+    }
+  }
+
+  _lowpass(x) {
+    if (!this.aaOn) return x;
+    for (let s = 0; s < 2; s++) {
+      const y = this.aaB0[s] * x + this.aaZ1[s];
+      this.aaZ1[s] = this.aaB1[s] * x - this.aaA1[s] * y + this.aaZ2[s];
+      this.aaZ2[s] = this.aaB2[s] * x - this.aaA2[s] * y;
+      x = y;
+    }
+    return x;
   }
 
   emitChunk(samples, count) {
@@ -87,23 +133,18 @@ class RecorderProcessor extends AudioWorkletProcessor {
       return true;
     }
 
-    // Linear interpolation resampler from srcSampleRate -> 16000 Hz
+    // Anti-aliased linear interpolation resampler from srcSampleRate -> 16000 Hz.
+    // Outputs whose time falls in [i-1, i) interpolate between the two LOW-PASSED samples.
     const step = this.srcSampleRate / TARGET_SR;
-    if (!this.hasPrev) {
-      this.prevSample = ch0[0];
-      this.hasPrev = true;
-      this.phase = 0;
-    }
-
-    // Samples conceptually indexed: -1 => prevSample, 0..len-1 => ch0[i]
     let pos = this.phase;
-    while (pos < ch0.length) {
-      const idx = Math.floor(pos);
-      const frac = pos - idx;
-      const a = idx < 0 ? this.prevSample : ch0[idx];
-      const b = idx + 1 < ch0.length ? ch0[idx + 1] : ch0[ch0.length - 1];
-      this.pushResampledSample(a + (b - a) * frac);
-      pos += step;
+    for (let i = 0; i < ch0.length; i++) {
+      const y = this._lowpass(ch0[i]);
+      while (pos < i) {
+        const frac = pos - (i - 1);
+        this.pushResampledSample(this.prevFiltered + (y - this.prevFiltered) * frac);
+        pos += step;
+      }
+      this.prevFiltered = y;
     }
     this.phase = pos - ch0.length;
     this.prevSample = ch0[ch0.length - 1];

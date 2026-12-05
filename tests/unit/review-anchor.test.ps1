@@ -3,6 +3,11 @@
 $ErrorActionPreference='Stop'
 $text=Get-Content (Join-Path $PSScriptRoot '../../src/workers/pin_worker.ps1') -Raw
 $a=$text.IndexOf('class ReviewAnchor {'); $b=$text.IndexOf('static ushort ForegroundLanguage(', $a)
+# [DICT-SHIMMER] Nhanh "reviewshimmer" chi goi Shimmer/UIA cua worker; harness nay co lap cac
+# provider gia nen bo nhanh do truoc khi bien dich (toan bo C# van duoc safety-pin/pin-compile bien dich).
+$slice=$text.Substring($a,$b-$a)
+$s0=$slice.IndexOf('if (cmd == "reviewshimmer") {')
+if($s0 -ge 0){ $s1=$slice.IndexOf('ReviewAnchor a;',$s0); if($s1 -gt $s0){ $slice=$slice.Substring(0,$s0)+$slice.Substring($s1) } }
 $head=@'
 using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
 using TextPatternRange = TextRange;
@@ -241,7 +246,7 @@ $tail=@'
  }
 }
 '@
-Add-Type -TypeDefinition ($head+$text.Substring($a,$b-$a)+$tail)
+Add-Type -TypeDefinition ($head+$slice+$tail)
 foreach($case in @('exact','delayed','capture-delayed','changed','duplicate-after-capture','rid','password','readonly','locked','gone','elevated','expired','rich','rich-changed','rich-selection','rich-readonly','rich-empty-value','rich-selection-wrong')) {
  [AnchorHarness]::Check($case); Write-Output ('PASS '+$case)
 }

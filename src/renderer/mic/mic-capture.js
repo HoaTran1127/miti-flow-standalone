@@ -3,7 +3,10 @@
 
   const TARGET_SAMPLE_RATE = 16000;
   const CHUNK_DURATION_MS = 40;
-  const STOP_FLUSH_TIMEOUT_MS = 450;
+  // [TAIL-PAD] Bản gốc giữ thêm ~7 khung (≈280 ms) sau khi nhả phím, để không cụt âm cuối từ.
+  // Giữ thu thêm đúng 250 ms rồi mới flush: trễ thêm không đáng kể, nhưng cứu phụ âm cuối.
+  const TAIL_PAD_MS = 250;
+  const STOP_FLUSH_TIMEOUT_MS = 850; // đủ cho TAIL_PAD_MS + flush worklet; coordinator chờ 1100 ms
   // [DOIT2] Port từ bản gốc (`z_()` trong `ORIG-HUB` offset 1.338.598):
   //  - `STARTUP_WORKLET_TIMEOUT_MS` = 3000 khi mở song song (bản gốc: `workletTimeoutMs: a ? 3e3 : void 0`);
   //  - số lần thử lại khi thiết bị mặc định NHẢY LIÊN TỤC = 3 (bản gốc: `for (let r = 0; r < 3; r++)`);
@@ -28,6 +31,7 @@
   let isCapturing = false;
   let stopPromiseResolve = null;
   let stopTimer = null;
+  let tailTimer = null;
   // Bản gốc đếm số lần gọi `getUserMedia` cho MỘT phiên (`micAcquisitionAttempts` trong log).
   let micAcquisitionAttempts = 0;
 
@@ -83,7 +87,13 @@
   }
 
   async function openStream(deviceId, echoCancellation) {
+    // [ASR-PARITY] Bản gốc (`mediaOptions` trong app.asar 1.6.1297) yêu cầu thẳng
+    // `sampleRate:16000, channelCount:1` và TẮT cả 3 bộ xử lý (echo/noise/AGC) — trừ khi
+    // thiết bị là VB-Audio Virtual Cable (vòng dò bên trên bật AEC cho đúng luồng đó).
+    // Thiếu `sampleRate` khiến Chromium tự chọn 44.1/48 kHz rồi nội suy tuyến tính trong worklet,
+    // vừa hạ chất lượng vừa thêm méo răng cưa cho Whisper.
     const baseConstraints = {
+      sampleRate: TARGET_SAMPLE_RATE,
       channelCount: 1,
       echoCancellation: !!echoCancellation,
       noiseSuppression: false,
@@ -161,6 +171,10 @@
       clearTimeout(stopTimer);
       stopTimer = null;
     }
+    if (tailTimer) {
+      clearTimeout(tailTimer);
+      tailTimer = null;
+    }
     const doneResolve = stopPromiseResolve;
     stopPromiseResolve = null;
     const samples = totalSamples;
@@ -193,34 +207,34 @@
       // [STARTUP] Worklet đã sẵn (pre-warm) → mở luồng qua vòng dò VB-Audio 3 lần.
       // Worklet CHƯA sẵn (lần đầu sau khi khởi động) → dựng SONG SONG worklet + luồng, đúng
       // `z_({concurrent:true})` của bản gốc, để lần bấm mic đầu tiên không cộng dồn hai độ trễ.
+      // [HEAD-RACE] Mọi nhánh đều lấy AudioContext từ `ensureAudioContext` — không tự `new AudioContext`
+      // rồi để `ensureAudioContext` đóng nó sau lưng: khi đó sourceNode nối vào ctx đã đóng và
+      // worklet không bao giờ chạy (mất trắng ~300 ms đầu của lần nói đầu tiên).
       const ready = !!(audioCtx && audioCtx.state !== 'closed' && workletReady);
-      const ctx = ready
-        ? await ensureAudioContext(sampleRate || TARGET_SAMPLE_RATE)
-        : audioCtx && audioCtx.state !== 'closed'
-          ? audioCtx
-          : new AudioContext({ sampleRate: sampleRate || TARGET_SAMPLE_RATE, latencyHint: 'interactive' });
-      if (!ready) audioCtx = ctx;
-      if (currentSessionId !== sessionId || !isCapturing) return;
-
-      micAcquisitionAttempts = 0;
+      let ctx = null;
       let stream = null;
       if (ready) {
+        ctx = await ensureAudioContext(sampleRate || TARGET_SAMPLE_RATE);
+        if (currentSessionId !== sessionId || !isCapturing) return;
+        micAcquisitionAttempts = 0;
         stream = await acquireMicStream(deviceId);
       } else {
+        micAcquisitionAttempts = 0;
         const workletP = withTimeout(
-          ensureAudioContext(sampleRate || TARGET_SAMPLE_RATE).then(() => { workletReady = true; }),
+          ensureAudioContext(sampleRate || TARGET_SAMPLE_RATE),
           STARTUP_WORKLET_TIMEOUT_MS, 'meeting audio worklet load timed out');
         const mediaP = acquireMicStream(deviceId);
         try {
-          [, stream] = await Promise.all([workletP, mediaP]);
+          [ctx, stream] = await Promise.all([workletP, mediaP]);
+          workletReady = true;
         } catch (err) {
           // Bản gốc: nhả luồng mic vừa mở nếu nhánh kia lỗi (`l.then(e => e.getTracks().forEach(...))`).
           mediaP.then((s) => { try { s.getTracks().forEach((t) => t.stop()); } catch {} }).catch(() => {});
           throw err;
         }
       }
-      if (currentSessionId !== sessionId || !isCapturing) {
-        try { stream.getTracks().forEach((t) => t.stop()); } catch {}
+      if (!ctx || currentSessionId !== sessionId || !isCapturing) {
+        try { stream && stream.getTracks().forEach((t) => t.stop()); } catch {}
         return;
       }
       mediaStream = stream;
@@ -278,15 +292,25 @@
       stopTimer = setTimeout(() => {
         finishSession(sid, null);
       }, STOP_FLUSH_TIMEOUT_MS);
-      try {
-        if (workletNode) {
-          workletNode.port.postMessage('stop');
-        } else {
+      const postStop = () => {
+        try {
+          if (workletNode) {
+            workletNode.port.postMessage('stop');
+          } else {
+            finishSession(sid, null);
+          }
+        } catch {
           finishSession(sid, null);
         }
-      } catch {
-        finishSession(sid, null);
-      }
+      };
+      // [TAIL-PAD] Nhả phím → vẫn thu thêm 250 ms rồi mới flush. Nếu trong lúc chờ có phiên
+      // mới bắt đầu (finishSession/teardown), tailTimer bị huỷ trong finishSession.
+      if (tailTimer) clearTimeout(tailTimer);
+      tailTimer = setTimeout(() => {
+        tailTimer = null;
+        if (currentSessionId !== sid) { if (stopPromiseResolve) { const r = stopPromiseResolve; stopPromiseResolve = null; r(); } return; }
+        postStop();
+      }, TAIL_PAD_MS);
     });
   }
 

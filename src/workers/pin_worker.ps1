@@ -1211,7 +1211,7 @@ namespace MitPin
                     case "typingdictbatch": return TypingDictBatchRaw(id, key, text);
                     case "typingretro": return Obj(id, TypingRetroRaw(key));
                     case "replacesel": return Obj(id, ReplaceRaw(focus, text));
-                    case "reviewcapture": case "reviewcapturenative": case "reviewreplace": case "reviewreplaceauto": case "reviewforget": case "reviewclear":
+                    case "reviewcapture": case "reviewcapturenative": case "reviewreplace": case "reviewreplaceauto": case "reviewforget": case "reviewclear": case "reviewshimmer":
                         return Obj(id, ReviewRaw(cmd, key, top, focus, rid, text));
                     case "typingprofile": case "typingvi": case "typingen":
                         return Obj(id, TypingProfileRaw(cmd));
@@ -1672,6 +1672,32 @@ namespace MitPin
                 reviews[key] = new ReviewAnchor { el = el, rid = rid, value = value, draft = text, top = top, focus = focus, at = DateTime.UtcNow, pos = at };
                 lastEdit = new ReviewAnchor { el = el, rid = rid, value = value, draft = text, top = top, focus = focus, at = DateTime.UtcNow };
                 r["ok"] = true; r["reason"] = "captured"; return r;
+            }
+            // [DICT-SHIMMER] Sau khi bản nháp dictation đã vào ô và Muse/Gemini còn đang sửa:
+            // chụp đúng đoạn nháp vừa gõ để lớp Shimmer phủ lên, giống luồng Space×2. Chỉ đọc UIA
+            // trên luồng lệnh (không nằm trong WH_KEYBOARD_LL), mật khẩu bị chặn như mọi đường khác.
+            if (cmd == "reviewshimmer") {
+                ReviewAnchor rs;
+                if (!reviews.TryGetValue(key, out rs)) return r;
+                if (!System.Threading.Volatile.Read(ref shimmerPrefs).on) return r;
+                if ((bool)StateRaw(rs.top, rs.focus, rs.rid)["isPassword"]) return r;
+                string live = rs.nativePid == 0 ? ReviewValue(rs.el) : ReviewNativeValue(rs);
+                if (string.IsNullOrEmpty(live) || string.IsNullOrEmpty(rs.draft)) return r;
+                int at = live.IndexOf(rs.draft, StringComparison.Ordinal);
+                if (at < 0) { r["reason"] = "draft-missing"; return r; }
+                var box = UiaCall(() => { try { return rs.el != null ? rs.el.Current.BoundingRectangle : System.Windows.Rect.Empty; }
+                    catch { return System.Windows.Rect.Empty; } }, 100, System.Windows.Rect.Empty, "reviewshimmerrect");
+                if (!ShimmerRectOk(box)) return r;
+                var t = new InlineTarget { top = rs.top, focus = rs.focus, rid = rs.rid, value = live, segment = rs.draft, segAt = at,
+                    revision = ++inlineRevision, armedAt = DateTime.UtcNow, shimmerOnly = true,
+                    fx = (int)box.X, fy = (int)box.Y, fw = (int)box.Width, fh = (int)box.Height };
+                t.shimmer = ShimmerCapture(t, at + rs.draft.Length);
+                if (t.shimmer == null) return r;
+                manualTargets[t.revision] = t;
+                r["ok"] = true;
+                r["token"] = t.revision;
+                r["branch"] = t.shimmer.lines.Length > 0 ? "A" : "B";
+                return r;
             }
             ReviewAnchor a;
             bool auto = cmd == "reviewreplaceauto";
@@ -3785,6 +3811,9 @@ namespace MitPin
             public int segAt = -1;
             public string segCtx;
             public ShimmerShot shimmer;
+            // [DICT-SHIMMER] Chỉ phục vụ lớp Shimmer của luồng dictation (không phải anchor sửa
+            // Space×2); ShimmerStop được phép xoá khỏi manualTargets ngay khi hết hiệu ứng.
+            public bool shimmerOnly;
         }
         static InlineTarget inlineTarget;
         static long inlineRevision, inlineField;
@@ -4718,6 +4747,9 @@ namespace MitPin
         {
             var pending = System.Threading.Volatile.Read(ref shimmerPending);
             if (pending != null && (key == null || key == pending.key.ToString())) System.Threading.Interlocked.Exchange(ref pending.invalid, 1);
+            long target;
+            if (key != null && long.TryParse(key, out target) && manualTargets.ContainsKey(target) && manualTargets[target].shimmerOnly)
+                manualTargets.Remove(target); // [DICT-SHIMMER] lớp dictation không phải anchor sửa chữ
             // No thread/window/timer creation while idle, disabled or for a failed password check.
             if (shimmerThread == null) return;
             ShimmerPost(() => { if (key == null || shimmerForm.Key == key) shimmerForm.End(); });

@@ -116,7 +116,7 @@ function getCorrectionSettings() {
       correctionSettings.encryptedKey = saved.encryptedKey;
       if (Array.isArray(saved.backupKeys)) correctionSettings.backupKeys = saved.backupKeys
         .filter(key => typeof key === 'string' && key).slice(0, MAX_GEMINI_BACKUP_KEYS);
-      if (saved.provider === 'gemini') correctionSettings.provider = 'gemini';
+      if (saved.provider === 'gemini' || saved.provider === 'groq') correctionSettings.provider = saved.provider;
     }
   } catch {}
   return correctionSettings;
@@ -151,7 +151,8 @@ function aiStatusSnapshot() {
     backupCount: backupKeys.length,
     backupLimit: MAX_GEMINI_BACKUP_KEYS,
     groq: { hasKey: !!groq.hasKey, model: groq.model || '', backupCount: groq.backupCount || 0,
-      backupLimit: groq.backupLimit || MAX_GROQ_BACKUP_KEYS, cooldownMs: groq.cooldownMs || 0, last: groq.last || null },
+      backupLimit: groq.backupLimit || MAX_GROQ_BACKUP_KEYS, cooldownMs: groq.cooldownMs || 0, last: groq.last || null,
+      chat: groq.chat || { hasKey: !!groq.hasKey, model: '', models: [] } },
     muse: { authed: authKnown ? authed : null, known: authKnown, ready: seg.ready, warming: seg.warming, seg: seg.seg },
     asr: { ready: !!asrDeviceInfo, running: !!(asrProc && !asrProc.killed),
       compute: asrDeviceInfo ? asrDeviceInfo.compute : null, threads: asrDeviceInfo ? asrDeviceInfo.threads : 0,
@@ -352,6 +353,8 @@ async function geminiTransport(prompt, { model, encryptedKey, backupKeys = [] },
 const correctionCache = new Map(), correctionFlights = new Map();
 async function askGemini(prompt, config, timeout, generationConfig = { maxOutputTokens: 4096 }, signal) {
   if (accIsPrivate() || signal?.aborted) throw new Error('gemini-unavailable');
+  // [GROQ-CHAT] Nha cung cap thu ba (AI sua cau): cung duong goi, cung onEngine, Rieng tu da chan o tren.
+  if (config.provider === 'groq') return groqAskGemini(prompt, config, timeout, generationConfig, signal);
   if (config.museFallback && config.provider === 'muse' && !config.coldStartBypass && typeof museColdStartRoute === 'function') {
     return museColdStartRoute({ config, signal,
       gemini: () => geminiTransport(prompt, coldStartGeminiConfig(config), timeout, generationConfig, signal),
@@ -577,6 +580,43 @@ async function correctionDispatch(message) {
       if (!key && !getGroqSettings().encryptedKey) return { error: 'key-required' };
       return await groqCheck(key || '');
     }
+    // [GROQ-CHAT] khoa dung chung voi Groq ASR; chi luu/doi model chat + tai danh sach model.
+    if (message.op === 'correction-groq-chat-save') {
+      if (accIsPrivate()) return { error: 'private' };
+      const cur = getGroqSettings();
+      const next = { ...cur };
+      let fresh = false;
+      if (message.remove) { next.encryptedKey = ''; next.backupKeys = []; }
+      else if (message.key) {
+        if (!validGroqKey(message.key)) return { error: 'invalid-key' };
+        if (!safeStorage.isEncryptionAvailable()) return { error: 'encryption' };
+        next.backupKeys = cur.backupKeys.filter(k => groqKeyOf(k) !== message.key);
+        next.encryptedKey = safeStorage.encryptString(message.key).toString('base64');
+        fresh = true;
+      }
+      if (message.model !== undefined) {
+        if (!GROQ_CHAT_MODEL_ID.test(String(message.model))) return { error: 'invalid-model' };
+        next.chatModel = String(message.model);
+      }
+      saveGroqSettings(next);
+      cancelGroqRequests();
+      log('groq chat saved hasKey', !!next.encryptedKey, 'model', next.chatModel);
+      let modelsError = '';
+      if (fresh && !groqPrivate()) {
+        try { await groqChatModelsFetch({}); } catch (e) {
+          const m = String(e && e.message || '');
+          modelsError = /^groq-(key|http-\d{3}|network|timeout|no-chat|private)$/.test(m) ? m : 'groq-network';
+        }
+      }
+      const out = groqPublic();
+      return modelsError ? { ...out, modelsError } : out;
+    }
+    if (message.op === 'correction-groq-chat-models') {
+      if (accIsPrivate()) return { error: 'private' };
+      if (!getGroqSettings().encryptedKey) return { error: 'key-required' };
+      await groqChatModelsFetch({});
+      return groqPublic();
+    }
     if (message.op === 'correction-corpus-get') return corpusGet(String(message.id || ''));
     if (message.op === 'correction-corpus-save') return corpusSave(message);
     if (message.op === 'correction-writing-status') return writingSettingsPublic();
@@ -599,6 +639,12 @@ async function correctionDispatch(message) {
     }
     if (message.op === 'correction-test') {
       if (accIsPrivate()) return { error: 'private' };
+      // [GROQ-CHAT] Kiem tra dung nha cung cap dang chon, khong bao "thanh cong gia".
+      if (current.provider === 'groq') {
+        if (!getGroqSettings().encryptedKey) return { error: 'key-required' };
+        await groqChat('Trả lời bằng đúng một từ: OK.', { timeoutMs: 15000 });
+        return { ok: true };
+      }
       if (!current.encryptedKey) return { error: 'key-required' };
       await geminiTransport('Trả lời bằng đúng một từ: OK.', current, 15000);
       return { ok: true };
@@ -620,7 +666,7 @@ async function correctionDispatch(message) {
     }
     if (message.op !== 'correction-save') return { error: 'unavailable' };
     const { provider, model, key, remove } = message;
-    if (!['muse', 'gemini'].includes(provider) || !validGeminiModel(model)) return { error: 'invalid-model' };
+    if (!['muse', 'gemini', 'groq'].includes(provider) || !validGeminiModel(model)) return { error: 'invalid-model' };
     const next = { ...current, provider, model };
     if (remove) { next.encryptedKey = ''; next.backupKeys = []; }
     if (key) {
@@ -630,10 +676,11 @@ async function correctionDispatch(message) {
       next.encryptedKey = safeStorage.encryptString(key).toString('base64');
     }
     if (provider === 'gemini' && !next.encryptedKey) return { error: 'key-required' };
+    if (provider === 'groq' && !getGroqSettings().encryptedKey) return { error: 'key-required' };
     return saveCorrectionSettings(next);
   } catch (err) {
     const reason = err && err.message;
-    return { error: /^(gemini-(key|http-\d{3}|empty|network|unavailable)|groq-(key|http-\d{3}|network|timeout|no-whisper|private|cooldown)|reply timeout or cancelled)$/.test(reason) ? reason : 'unavailable' };
+    return { error: /^(gemini-(key|http-\d{3}|empty|network|unavailable)|groq-(key|http-\d{3}|network|timeout|no-whisper|no-chat|private|cooldown)|reply timeout or cancelled)$/.test(reason) ? reason : 'unavailable' };
   }
 }
 
@@ -648,7 +695,7 @@ async function correctionIpc(event, message) {
     return await correctionDispatch(message || {});
   } catch (err) {
     const reason = err && err.message;
-    return { error: /^(gemini-(key|http-\d{3}|empty|network|unavailable)|groq-(key|http-\d{3}|network|timeout|no-whisper|private|cooldown)|reply timeout or cancelled)$/.test(reason) ? reason : 'unavailable' };
+    return { error: /^(gemini-(key|http-\d{3}|empty|network|unavailable)|groq-(key|http-\d{3}|network|timeout|no-whisper|no-chat|private|cooldown)|reply timeout or cancelled)$/.test(reason) ? reason : 'unavailable' };
   }
 }
 module.exports.correctionIpc = correctionIpc;
@@ -4378,6 +4425,12 @@ const ASR_MODEL_CATALOG = [
 // co prompt, whisper-large-v3 doc lai danh sach ten thay cho loi noi (1/62) va cat cut nua cau (2/62); khong prompt 0/62.
 const GROQ_API = 'https://api.groq.com/openai/v1';
 const GROQ_ASR_MODELS = ['whisper-large-v3', 'whisper-large-v3-turbo'];
+// [GROQ-CHAT] 2026-12-05: Groq lam "AI sửa câu" thứ ba (Muse / Gemini / Groq / Riêng tư).
+// Cùng khóa + safeStorage với Groq ASR; model chat lưu riêng trong groq-settings.json.
+// Chỉ gửi đúng đoạn cần sửa (dictation / Space×2 / viết prompt), không gửi lịch sử hay tên app.
+const GROQ_CHAT_MODELS = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'openai/gpt-oss-20b'];
+const GROQ_CHAT_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._/:-]{0,99}$/;
+const GROQ_CHAT_TIMEOUT_MS = 20000;
 const GROQ_ASR_TIMEOUT_MS = 8000;
 const GROQ_MAX_BYTES = 24 * 1024 * 1024;
 // [GROQ-KEYS] 2026-11-22: danh sach model lay tu GET /models (chi khi nguoi dung Luu khoa / Kiem tra / Tai lai),
@@ -4394,7 +4447,8 @@ function groqPrivate() { return typeof accIsPrivate !== 'function' || !!accIsPri
 function groqSettingsPath() { return path.join(app.getPath('userData'), 'groq-settings.json'); }
 function getGroqSettings() {
   if (groqSettings) return groqSettings;
-  const next = { model: GROQ_ASR_MODELS[0], encryptedKey: '', backupKeys: [], models: [], modelsAt: 0 };
+  const next = { model: GROQ_ASR_MODELS[0], encryptedKey: '', backupKeys: [], models: [], modelsAt: 0,
+    chatModel: '', chatModels: [], chatModelsAt: 0 };
   try {
     const saved = JSON.parse(fs.readFileSync(groqSettingsPath(), 'utf8'));
     if (Array.isArray(saved.models))
@@ -4403,8 +4457,13 @@ function getGroqSettings() {
     if (typeof saved.encryptedKey === 'string') next.encryptedKey = saved.encryptedKey;
     if (Array.isArray(saved.backupKeys))
       next.backupKeys = saved.backupKeys.filter(k => typeof k === 'string' && k).slice(0, MAX_GROQ_BACKUP_KEYS);
+    if (Array.isArray(saved.chatModels))
+      next.chatModels = [...new Set(saved.chatModels.filter(m => typeof m === 'string' && GROQ_CHAT_MODEL_ID.test(m)))].slice(0, 40);
+    if (next.chatModels.length && Number.isFinite(saved.chatModelsAt)) next.chatModelsAt = saved.chatModelsAt;
     const list = next.models.length ? next.models : GROQ_ASR_MODELS;
     next.model = list.includes(saved.model) ? saved.model : groqPickModel(list);
+    const chats = next.chatModels.length ? next.chatModels : GROQ_CHAT_MODELS;
+    next.chatModel = chats.includes(saved.chatModel) ? saved.chatModel : groqPickChatModel(chats);
   } catch {}
   groqSettings = next;
   return groqSettings;
@@ -4414,19 +4473,29 @@ function groqModelList() {
   return (s.models.length ? s.models : GROQ_ASR_MODELS).slice();
 }
 function groqPickModel(list) { return list.includes('whisper-large-v3') ? 'whisper-large-v3' : list[0]; }
+function groqPickChatModel(list) { return list.includes('llama-3.3-70b-versatile') ? 'llama-3.3-70b-versatile' : (list[0] || GROQ_CHAT_MODELS[0]); }
+function groqChatModelList() {
+  const s = getGroqSettings();
+  return (s.chatModels && s.chatModels.length ? s.chatModels : GROQ_CHAT_MODELS).slice();
+}
 function saveGroqSettings(next) {
   const target = groqSettingsPath();
   const models = Array.isArray(next.models) ? next.models.slice(0, 40) : [];
+  const chatModels = Array.isArray(next.chatModels) ? next.chatModels.slice(0, 40) : [];
   const clean = { encryptedKey: next.encryptedKey || '', model: next.model,
     backupKeys: (Array.isArray(next.backupKeys) ? next.backupKeys : []).slice(0, MAX_GROQ_BACKUP_KEYS),
-    models, modelsAt: models.length ? Number(next.modelsAt) || 0 : 0 };
+    models, modelsAt: models.length ? Number(next.modelsAt) || 0 : 0,
+    chatModel: typeof next.chatModel === 'string' && GROQ_CHAT_MODEL_ID.test(next.chatModel) ? next.chatModel : '',
+    chatModels: chatModels.filter(m => GROQ_CHAT_MODEL_ID.test(m)),
+    chatModelsAt: chatModels.length ? Number(next.chatModelsAt) || 0 : 0 };
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(target + '.tmp', JSON.stringify(clean));
   fs.renameSync(target + '.tmp', target);
   // Doi model: han muc Groq tinh theo model nen bo het cho nghi; khoa da xoa thi bo cho nghi cua no.
   const keep = new Set([clean.encryptedKey, ...clean.backupKeys]);
   for (const k of [...groqCooldowns.keys()])
-    if (!keep.has(k) || (groqSettings && groqSettings.model !== clean.model)) groqCooldowns.delete(k);
+    if (!keep.has(k) || (groqSettings && (groqSettings.model !== clean.model || groqSettings.chatModel !== clean.chatModel)))
+      groqCooldowns.delete(k);
   groqSettings = clean;
   try { if (typeof standaloneHooks.onAiChanged === 'function') standaloneHooks.onAiChanged(); } catch {}
   return groqSettings;
@@ -4441,9 +4510,12 @@ function groqPublic() {
   const s = getGroqSettings();
   const now = Date.now();
   const waits = [s.encryptedKey, ...s.backupKeys].filter(Boolean).map(k => Math.max(0, (groqCooldowns.get(k) || 0) - now));
+  const chats = s.chatModels && s.chatModels.length ? s.chatModels : GROQ_CHAT_MODELS;
   return { ok: true, hasKey: !!s.encryptedKey, model: s.model, models: groqModelList(), modelsAt: s.modelsAt || 0,
     backupCount: s.backupKeys.length, backupLimit: MAX_GROQ_BACKUP_KEYS, private: groqPrivate(),
-    cooldownMs: waits.length && waits.every(w => w > 0) ? Math.min(...waits) : 0, last: groqLast };
+    cooldownMs: waits.length && waits.every(w => w > 0) ? Math.min(...waits) : 0, last: groqLast,
+    chat: { hasKey: !!s.encryptedKey, model: s.chatModel || groqPickChatModel(chats),
+      models: chats.slice(), modelsAt: s.chatModelsAt || 0 } };
 }
 function cancelGroqRequests() { for (const controller of groqRequests) controller.abort(); }
 // key = khoa tho (chi khi Kiem tra khoa vua go), storedKey = khoa da ma hoa (mac dinh khoa chinh).
@@ -4609,6 +4681,107 @@ async function groqModelsFetch(auth = {}) {
 async function groqCheck(key) {
   const models = await groqModelsFetch(key ? { key } : {});
   return { ok: true, models };
+}
+// [GROQ-CHAT] Danh sach model chat (bo whisper/tts/guard) tu GET /models, giu id an toan.
+async function groqChatModelsFetch(auth = {}) {
+  const j = await groqFetch('chat-models', '/models', { key: auth.key || '', storedKey: auth.storedKey || '' }, 15000);
+  const ids = [];
+  for (const x of Array.isArray(j && j.data) ? j.data : []) {
+    const id = x && typeof x.id === 'string' ? x.id : '';
+    if (/whisper|tts|guard/i.test(id) || x.active === false || !GROQ_CHAT_MODEL_ID.test(id) || ids.includes(id)) continue;
+    ids.push(id);
+  }
+  log('groq chat models', ids.length);
+  if (!ids.length) throw new Error('groq-no-chat');
+  if (groqPrivate()) throw new Error('groq-private');
+  ids.sort();
+  const s = getGroqSettings();
+  const chatModel = ids.includes(s.chatModel) ? s.chatModel : groqPickChatModel(ids);
+  saveGroqSettings({ ...s, chatModel, chatModels: ids.slice(0, 40), chatModelsAt: Date.now() });
+  return ids.slice(0, 40);
+}
+// Mot luot chat: xoay khoa nhu groqTranscribe, giu cho nghi theo khoa, Rieng tu 0 byte.
+async function groqChat(prompt, opts = {}) {
+  const t0 = Date.now();
+  const controller = new AbortController();
+  const signal = opts.signal;
+  const onAbort = () => controller.abort();
+  if (signal) { if (signal.aborted) controller.abort(); else signal.addEventListener('abort', onAbort, { once: true }); }
+  let timer = null;
+  try {
+    const s = getGroqSettings();
+    if (groqPrivate()) throw new Error('groq-private');
+    if (!s.encryptedKey) throw new Error('groq-key');
+    const keys = [s.encryptedKey, ...s.backupKeys].filter(Boolean);
+    if (keys.every(k => (groqCooldowns.get(k) || 0) > Date.now())) throw new Error('groq-cooldown');
+    const model = typeof opts.model === 'string' && GROQ_CHAT_MODEL_ID.test(opts.model) ? opts.model : s.chatModel;
+    const maxTokens = Math.max(64, Math.min(8192, Number(opts.maxTokens) || 4096));
+    const body = JSON.stringify({
+      model,
+      messages: [{ role: 'user', content: String(prompt) }],
+      temperature: typeof opts.temperature === 'number' ? opts.temperature : 0.2,
+      max_completion_tokens: maxTokens,
+      ...(opts.json ? { response_format: { type: 'json_object' } } : {}),
+    });
+    const timeoutMs = Math.max(1000, Number(opts.timeoutMs) || GROQ_CHAT_TIMEOUT_MS);
+    groqRequests.add(controller);
+    timer = setTimeout(() => controller.abort(), timeoutMs);
+    let j = null, lastErr = null, rated = false;
+    for (let i = 0; i < keys.length && !j; i++) {
+      if ((groqCooldowns.get(keys[i]) || 0) > Date.now()) continue;
+      if (groqPrivate()) throw new Error('groq-private');
+      try {
+        j = await groqFetch('chat', '/chat/completions', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' }, body, storedKey: keys[i], slot: i, controller }, timeoutMs);
+      } catch (e) {
+        const m = e && e.message;
+        if (m === 'groq-http-429') {
+          const wait = Math.max(60000, (e.retryAfter || 0) * 1000);
+          groqCooldowns.set(keys[i], Date.now() + wait);
+          log('groq chat cooldown', wait);
+          rated = true; lastErr = e;
+        } else if (m === 'groq-http-401' || m === 'groq-http-403' || m === 'groq-key') {
+          groqCooldowns.set(keys[i], Date.now() + GROQ_KEY_DENIED_MS);
+          lastErr = e;
+        } else throw e;
+      }
+    }
+    if (!j) throw rated || !lastErr ? new Error('groq-cooldown') : lastErr;
+    const text = j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
+    if (typeof text !== 'string') throw new Error('groq-network');
+    groqLast = 'ok';
+    return { text: text.trim(), model, ms: Date.now() - t0 };
+  } catch (e) {
+    if (controller.signal.aborted && !signal?.aborted) throw new Error('groq-timeout');
+    throw e;
+  } finally {
+    if (signal) signal.removeEventListener('abort', onAbort);
+    if (timer) clearTimeout(timer);
+    groqRequests.delete(controller);
+  }
+}
+// Cau noi voi askGemini: loi Groq duoc chuan hoa ve ma gemini-* de dung chung co che
+// backoff/roi ve Muse cua typing/dictation (khong doi hanh vi Gemini that).
+async function groqAskGemini(prompt, config, timeout, generationConfig, signal) {
+  const schema = generationConfig && generationConfig.responseSchema;
+  const json = !!schema;
+  const body = json ? 'Trả về DUY NHẤT một đối tượng JSON hợp lệ, không thêm chữ ngoài JSON.\n' +
+    'JSON schema: ' + JSON.stringify(schema) + '\n' + prompt : prompt;
+  let r;
+  try {
+    r = await groqChat(body, { json, signal,
+      timeoutMs: Math.min(60000, Number(timeout) || GROQ_CHAT_TIMEOUT_MS),
+      maxTokens: Number(generationConfig && generationConfig.maxOutputTokens) || 4096 });
+  } catch (e) {
+    const m = String(e && e.message || '');
+    if (accIsPrivate() || signal?.aborted) throw new Error('gemini-unavailable');
+    if (m === 'groq-http-429' || m === 'groq-cooldown') throw new Error('gemini-http-429');
+    if (m === 'groq-network' || m === 'groq-timeout') throw new Error('gemini-network');
+    if (/^groq-http-5\d\d$/.test(m)) throw new Error(m.replace('groq-http-', 'gemini-http-'));
+    throw e;
+  }
+  try { config.onEngine?.('Groq', '', null); } catch {}
+  return r.text;
 }
 function asrActiveGroq() {
   const m = ASR_MODEL_CATALOG.find(x => x.id === asrEngineId());
@@ -7376,7 +7549,9 @@ function accFixStart(rq, asrText, key, lang, asrEngine) {
   if (!accFixOn()) return null;
   if (secretLike(asrText)) { log('acc skip secret-like', String(asrText).length); return null; }
   const correction = getCorrectionSettings();
-  const useGemini = correction.provider === 'gemini' && !accLabFake;
+  // [GROQ-CHAT] Gemini va Groq dung chung prompt "truc tiep" (khong mang chi dan rieng cua Muse).
+  const useGemini = correction.provider !== 'muse' && !accLabFake;
+  const engineLabel = correction.provider === 'groq' ? 'Groq' : useGemini ? 'Gemini' : 'Muse';
   // QD-MUSE-AGENT: accAgentV2 bat (va khong Rieng tu) -> bootstrap [MITI AGENT v2] + compact JSON v2 co id.
   // Tat -> agentV2=false, id=undefined: moi prompt/parse giong het byte ban cu.
   const agentV2 = !useGemini && accPref(storeGet().prefs, 'accAgentV2') === true && !accIsPrivate();
@@ -7407,7 +7582,7 @@ function accFixStart(rq, asrText, key, lang, asrEngine) {
   try { if (typeof rq.audio === 'string' && rq.audio.length) durSec = rq.audio.length * 0.75 / 32000; } catch {}
   const e = { at: t0, key, asr: asrText, lang: lang || '', fix: '', why: null, dict: [], durSec,
     done: false, held: false, served: false, consumed: false, p: null, learnApproved: !accLabFake,
-    engine: useGemini ? 'Gemini' : 'Muse', engineNote: '' };
+    engine: engineLabel, engineNote: '' };
   e.review = accDeliveryOf(storeGet().prefs) === 'review';
   e.monId = monTextOpen({ asr: asrText, app: dictApp(rq).name, asrEngine: asrEngine || '', state: 'run' }); // chi RAM, xem monTextPut
   const promptMode = useGemini ? 'gemini' : compactJson ? 'compact-json' : 'memory-bootstrap';
@@ -7588,11 +7763,36 @@ let accReviewWatchTimer = null;
 // lượt cũ còn chờ AI thì chỉ đánh dấu nền và bị bỏ khi kết quả về.
 function accReviewNewUtterance() {
   for (const old of accReviewQueue.slice()) {
+    void accReviewShimmerStop(old);
     if (old.status === 'ready') { old.status = 'superseded'; accReviewForget(old); continue; }
     old.background = true;
     if (old.entry) old.entry.reviewBg = true;
   }
   if (accReviewCurrent) { accReviewCurrent = null; accOverlayHide(); }
+}
+// [DICT-SHIMMER] Cùng lớp Hybrid Shimmer của Space×2, giờ phủ lên BẢN NHÁP dictation trong lúc
+// Muse/Gemini còn sửa: worker chụp đúng đoạn nháp vừa gõ (`reviewshimmer` → token) rồi vẽ như
+// typing; tắt ngay khi kết quả về, khi huỷ, hoặc khi thẻ review bị bỏ. Riêng tư: không chụp, không vẽ.
+function accShimmerEnabled() {
+  try { const s = radialGet().shimmer; return !!s && s.enabled !== false; } catch { return false; }
+}
+async function accReviewShimmerArm(r) {
+  if (!pinProc || !r || !r.anchor || !accShimmerEnabled() || accIsPrivate()) return;
+  if (r.entry && r.entry.done) return;
+  let armed = null;
+  try { armed = await pinCall('reviewshimmer', { key: r.id }); } catch { armed = null; }
+  if (!armed || !armed.ok || armed.token == null) return;
+  if (!accReviewQueue.includes(r) || r.status !== 'pending' || accIsPrivate()) return;
+  r.shimmerToken = String(armed.token);
+  try { await pinCall('shimmerstart', { key: r.shimmerToken }); log('acc review shimmer', armed.branch || '-'); }
+  catch { void accReviewShimmerStop(r); }
+}
+async function accReviewShimmerStop(r) {
+  const key = r && r.shimmerToken;
+  if (!key) return;
+  r.shimmerToken = null;
+  if (!pinProc) return;
+  try { await pinCall('shimmerstop', { key }); } catch {}
 }
 function accReviewArm(r, ms) {
   clearTimeout(r.timer);
@@ -7681,6 +7881,7 @@ function accReviewWatch(r) {
 }
 function accReviewForget(r) {
   if (r && r.anchor) pinCall('reviewforget', { key: r.id }).catch(() => {});
+  void accReviewShimmerStop(r);
   clearTimeout(r.timer);
   const i = accReviewQueue.indexOf(r); if (i >= 0) accReviewQueue.splice(i, 1);
   if (accReviewCurrent === r) { accReviewCurrent = null; accReviewWatchStop(); accOverlayHide(); }
@@ -7689,6 +7890,7 @@ function accReviewClear() {
   if (accReviewQueue.some(r => r.anchor)) pinCall('reviewclear', {}).catch(() => {});
   for (const r of accReviewQueue) {
     clearTimeout(r.timer);
+    void accReviewShimmerStop(r);
     if (r.entry) r.entry.reviewCancelled = true;
   }
   accReviewWatchStop();
@@ -7737,6 +7939,7 @@ function accReviewAfterDelivery(r, delivered) {
     r.status = 'cancelled'; accReviewForget(r); accReviewShowNext(); return;
   }
   Promise.resolve(r.entry && r.entry.p).then(async e => {
+    await accReviewShimmerStop(r);
     if (accIsPrivate() || !accReviewQueue.includes(r) || Date.now() >= r.expiresAt) return;
     r.readyMs = Date.now() - r.at;
     // Lượt cũ đã bị lượt nói mới thay chỗ: bỏ kết quả, không hiện, không tự thay.
@@ -8413,7 +8616,7 @@ const TYPING_MANUAL_QUEUE_MAX = 3, TYPING_MANUAL_APPLY_TIMEOUT_MS = 7500, TYPING
 const typingManualHealth = { pressed: 0, read: 0, sent: 0, replied: 0, applied: 0, reason: null, why: null, lastMs: null };
 let typingRequestController = null;
 let typingEnabled;
-const TYPING_ENGINES = ['gemini', 'muse'];
+const TYPING_ENGINES = ['gemini', 'muse', 'groq'];
 let typingEngineSaved = null;
 let typingTimer = null;
 let typingObserving = false;
@@ -8474,13 +8677,22 @@ function typingIsEnabled() {
 // Engine for the shortcut proofread (Space x2 / Copilot). Unset = Gemini when a key exists
 // (~1-2 s; 429/5xx/network falls back to Muse), else Muse. A tray choice always wins.
 // Cluster correction while typing and prompt writing (Ctrl+Alt+F10) stay Gemini-only.
+function typingGroqReady() {
+  try { return !accIsPrivate() && !!getGroqSettings().encryptedKey; } catch { return false; }
+}
 function typingEngine() {
   typingIsEnabled();
+  if (typingEngineSaved) return typingEngineSaved;
   const cs = getCorrectionSettings();
-  return typingEngineSaved || (cs.provider === 'gemini' || cs.encryptedKey ? 'gemini' : 'muse');
+  if (cs.provider === 'groq' && typingGroqReady()) return 'groq';
+  return cs.provider === 'gemini' || cs.encryptedKey ? 'gemini' : 'muse';
 }
 function typingManualAvailable() {
-  return !accIsPrivate() && (typingEngine() === 'muse' || !!getCorrectionSettings().encryptedKey);
+  if (accIsPrivate()) return false;
+  const engine = typingEngine();
+  if (engine === 'muse') return true;
+  if (engine === 'groq') return typingGroqReady();
+  return !!getCorrectionSettings().encryptedKey;
 }
 function normalizeTypingShortcut(value) {
   if (value === DEFAULT_TYPING_SHORTCUT) return value;
@@ -8526,6 +8738,58 @@ function typingImeLabel() {
   return [[[162, 163], 'Ctrl'], [[164, 165], 'Alt'], [[160, 161], 'Shift'], [[91, 92], 'Win']]
     .filter(([keys]) => codes.some(code => keys.includes(code))).map(([, name]) => name).join('+');
 }
+// [STANDALONE] Kiểm tra UI gõ chữ bằng hành động cố định (không nhận script/selector từ ngoài),
+// adapt cho hub vanilla: chỉ điều hướng qua MitiHubRouter và bấm data-testid đã biết.
+async function writingUiProbe(b) {
+  const E = require('electron');
+  const wc = E.webContents.getAllWebContents().find(w => !w.isDestroyed() && /^file:.*[\\/]hub[\\/]/i.test(w.getURL()));
+  if (!wc) return { error: 'hub-unavailable' };
+  const run = js => wc.executeJavaScript(js);
+  if (b.action === 'open') { await run('(window.MitiHubRouter && window.MitiHubRouter.go("settings"), true)'); return { ok: true }; }
+  if (b.action === 'writing' || b.action === 'voice') {
+    const page = b.action === 'voice' ? 'voice' : 'typing';
+    await run('(window.MitiHubRouter && window.MitiHubRouter.go(' + JSON.stringify(page) + '), true)');
+    return { ok: true };
+  }
+  if (b.action === 'tray-dict') {
+    const acc = globalThis.__mitiAcc;
+    const menu = acc && typeof acc.menu === 'function' ? acc.menu() : null;
+    const item = Array.isArray(menu)
+      ? menu.flatMap(x => (x && x.submenu) || []).find(x => x && x.id === 'miti-typing-dict') : null;
+    if (!item) return { error: 'missing-tray-item' };
+    await item.click();
+    return { ok: true, checked: !!typingSettingsPublic().typingDict };
+  }
+  const setValue = (id, value) => run('(()=>{const e=document.querySelector(' + JSON.stringify('[data-testid="' + id + '"]') +
+    ');if(!e)return {error:"missing-control"};const p=e.tagName==="SELECT"?HTMLSelectElement.prototype:HTMLInputElement.prototype;' +
+    'Object.getOwnPropertyDescriptor(p,"value").set.call(e,' + JSON.stringify(String(value)) +
+    ');e.dispatchEvent(new Event("input",{bubbles:true}));e.dispatchEvent(new Event("change",{bubbles:true}));return {ok:true};})()');
+  if (b.action === 'shimmer-value') {
+    const n = Number(b.value);
+    if (b.id === 'shimmer-tone' && ['ice', 'gold', 'violet'].includes(b.value)) return setValue('miti-shimmer-tone', b.value);
+    if (b.id === 'shimmer-speed' && Number.isFinite(n) && n >= 0.8 && n <= 3) return setValue('miti-shimmer-seconds', b.value);
+    if (b.id === 'shimmer-font' && Number.isInteger(n) && n >= 10 && n <= 22) return setValue('miti-shimmer-font', b.value);
+    if (b.id === 'typing-engine' && ['auto', 'muse', 'gemini', 'groq'].includes(b.value)) return setValue('miti-typing-engine', b.value);
+    return { error: 'invalid-action' };
+  }
+  if (b.action === 'nav-writing') {
+    await run('(window.__mitiOpenWriting ? window.__mitiOpenWriting() : (window.MitiHubRouter && window.MitiHubRouter.go("typing")), true)');
+    return { ok: true };
+  }
+  const allowed = ['miti-writing-telex', 'miti-writing-telexRetro', 'miti-writing-fastPaste', 'miti-writing-typingDict', 'miti-shimmer-on', 'miti-shimmer-preview', 'miti-space-double',
+    'miti-ai-peer-muse', 'miti-ai-peer-gemini', 'miti-ai-peer-groq', 'miti-ai-peer-private'];
+  if (b.action === 'click' && allowed.includes(b.id))
+    return run('(()=>{const e=document.querySelector(' + JSON.stringify('[data-testid="' + b.id + '"]') +
+      ');if(!e)return {error:"missing-control"};e.click();return {ok:true};})()');
+  if (b.action) return { error: 'invalid-action' };
+  return run("(()=>{const page=document.querySelector('[data-testid=\"miti-settings-page\"]');" +
+    "const vis=e=>!!e&&!!(e.getBoundingClientRect().width&&e.getBoundingClientRect().height)&&getComputedStyle(e).display!=='none';" +
+    "return {installed:true,title:page&&page.querySelector('h2')&&page.querySelector('h2').textContent," +
+    "controls:[...document.querySelectorAll('[data-testid]')].filter(e=>/^miti-(writing|shimmer|space|typing|ai-peer|ai-card|groq-chat|scoring)/.test(e.dataset.testid||''))" +
+    ".map(e=>({id:e.dataset.testid,tag:e.tagName,visible:vis(e),checked:e.checked,value:e.value,text:e.textContent.slice(0,80)}))," +
+    "headings:page?[...page.querySelectorAll('h2,h3')].map(e=>({tag:e.tagName,text:e.textContent.slice(0,100),visible:vis(e)})):[]};})()");
+}
+
 // [STANDALONE] "Viết & Sửa chữ" = cài đặt gõ (typing) + Hiệu ứng Shimmer (nằm trong radial settings).
 // Ba hàm dưới từng có ở bản legacy nhưng bị mất khi tách dự án; Hub gọi qua correction-writing-*.
 function writingSettingsPublic() {
@@ -8585,6 +8849,13 @@ function typingSettingsPublic() {
     doubleSpaceMs: typingDoubleSpaceMs, defaultDoubleSpaceMs: DEFAULT_DOUBLE_SPACE_MS,
     minDoubleSpaceMs: MIN_DOUBLE_SPACE_MS, maxDoubleSpaceMs: MAX_DOUBLE_SPACE_MS,
     privateMode: accIsPrivate(), hasKey: !!getCorrectionSettings().encryptedKey, engine: typingEngine(),
+    // [GROQ-CHAT] keyReady = engine đang chọn có đủ điều kiện chạy (Muse luôn được; Groq cần
+    // khóa Groq; Gemini cần khóa Gemini). Thẻ "Tự sửa" dùng đúng cờ này thay vì hasKey.
+    keyReady: !accIsPrivate() && (typingEngine() === 'muse' ? true : typingEngine() === 'groq' ? typingGroqReady() : !!getCorrectionSettings().encryptedKey),
+    engineSaved: typingEngineSaved, hasGroqKey: typingGroqReady(), provider: getCorrectionSettings().provider,
+    // [SCORING-UI] Cung bo so backend dung de quyet dinh tu sua / goi y (khong lap o UI).
+    scoring: { autoScore: TD_AUTO_SCORE, suggestMin: TD_SUGGEST_MIN, aiMin: TD_AI_MIN,
+      ratioUp: TD_RATIO_UP, ratioDown: TD_RATIO_DOWN, undoMax: TD_UNDO_MAX, weights: { ...TD_SCORE } },
     telex: localKeyboardOn, telexRetro: typingRetroOn, fastPaste: typingPasteOn, typingDict: typeof typingDictOn === 'undefined' ? true : typingDictOn };
 }
 function saveTypingSettings({ mode, shortcuts, doubleSpaceMs, engine, imeShortcut, telexRetro, fastPaste, typingDict }) {
@@ -8604,7 +8875,14 @@ function saveTypingSettings({ mode, shortcuts, doubleSpaceMs, engine, imeShortcu
     return { error: 'invalid-shortcut' };
   const chords = shortcuts.map(normalizeTypingShortcut);
   if (chords.includes(null)) return { error: 'invalid-shortcut' };
-  if (mode === 'automatic' && previous.mode !== 'automatic' && !previous.hasKey) return { error: 'key-required' };
+  if (mode === 'automatic' && previous.mode !== 'automatic') {
+    // [GROQ-CHAT] "Tự sửa" phải kiểm đúng bộ não sẽ chạy: Muse luôn sẵn, Groq cần khóa Groq,
+    // Gemini cần khóa Gemini. Trước đây chỉ kiểm khóa Gemini nên chọn Groq mà đã có khóa Groq
+    // vẫn bị chặn nhầm (và ngược lại).
+    const eng = engine || typingEngine();
+    const ready = !accIsPrivate() && (eng === 'muse' ? true : eng === 'groq' ? typingGroqReady() : !!getCorrectionSettings().encryptedKey);
+    if (!ready) return { error: 'key-required' };
+  }
   const reserved = [...INLINE_SHORTCUTS.map(([accelerator]) => accelerator), 'Ctrl+Alt+X', 'Ctrl+Alt+M', 'Ctrl+Alt+L'];
   if (new Set(chords).size !== chords.length ||
       reserved.some(accelerator => chords.includes(normalizeTypingShortcut(accelerator)))) return { error: 'shortcut-taken' };
@@ -8648,7 +8926,12 @@ function saveTypingSettings({ mode, shortcuts, doubleSpaceMs, engine, imeShortcu
   return typingSettingsPublic();
 }
 function typingGeminiAvailable() {
-  return !accIsPrivate() && !!getCorrectionSettings().encryptedKey;
+  // [GROQ-CHAT] "Viết prompt" (Ctrl+Alt+F10) và tự sửa theo cụm đi qua askGemini:
+  // nhà cung cấp Groq cần khóa Groq, các nhà cung cấp còn lại cần khóa Gemini.
+  if (accIsPrivate()) return false;
+  const cs = getCorrectionSettings();
+  if (cs.provider === 'groq') return typingGroqReady();
+  return !!cs.encryptedKey;
 }
 function typingCanWatch() {
   return typingIsEnabled() && typingGeminiAvailable();
@@ -8695,13 +8978,14 @@ async function typingControl(action) {
   }
   if (action === 'proofread') return typingManualProofread();
   if (action === 'prompt') return inlineManualFromTray();
-  if (action === 'engine-gemini' || action === 'engine-muse') {
+  if (action === 'engine-gemini' || action === 'engine-muse' || action === 'engine-groq') {
     const engine = action.slice(7);
     const next = saveTypingSettings({ engine });
     if (next.error) return sysNotify('MiTi Flow', 'Chưa lưu được cài đặt sửa khi gõ.');
     log('typing engine', next.engine);
     return sysNotify('MiTi Flow', engine === 'muse'
       ? 'Phím tắt sửa đoạn dùng Muse. Sửa theo cụm và Viết prompt vẫn dùng Gemini.'
+      : engine === 'groq' ? (next.hasGroqKey ? 'Phím tắt sửa đoạn dùng Groq.' : 'Đã chọn Groq. Lưu khóa API Groq trong Cài đặt để dùng.')
       : next.hasKey ? 'Phím tắt sửa đoạn dùng Gemini.' : 'Đã chọn Gemini. Lưu khóa API Gemini trong Cài đặt để dùng.');
   }
   if (action === 'retro-toggle' || action === 'paste-toggle') {
@@ -9425,17 +9709,21 @@ async function typingManualProofread(key) {
   const notify = (message, tone = 'warn') => { void proofBadge(message, tone, tone === 'warn' ? 3500 : 2200); };
   if (!typingManualJobs.length) proofBadgeAnchor = null;
   const engine = typingEngine();
-  const engineName = engine === 'muse' ? 'Muse' : 'Gemini';
+  const engineName = engine === 'muse' ? 'Muse' : engine === 'groq' ? 'Groq' : 'Gemini';
   if (accIsPrivate()) { typingManualHealth.reason = 'private'; return notify('Chế độ Riêng tư đang chặn ' + engineName + '.'); }
   let ran = engineName, ranWhy = '';
   const config = { ...getCorrectionSettings(), provider: engine, onEngine: (r, w) => { ran = r || engineName; ranWhy = w || ''; } };
-  if (!config.encryptedKey && engine !== 'muse') { typingManualHealth.reason = 'key-required'; return notify('Hãy lưu khóa API Gemini trong Cài đặt.'); }
+  const engineHasKey = engine === 'groq' ? typingGroqReady() : !!config.encryptedKey;
+  if (!engineHasKey && engine !== 'muse') {
+    typingManualHealth.reason = 'key-required';
+    return notify(engine === 'groq' ? 'Hãy lưu khóa API Groq trong Cài đặt.' : 'Hãy lưu khóa API Gemini trong Cài đặt.');
+  }
   if (inlineSession?.working || inlineFlight) { log('typing manual busy'); return notify('✎ Vẫn đang sửa lần trước…', 'busy'); }
   if (typingManualJobs.length >= TYPING_MANUAL_QUEUE_MAX) {
     log('typing manual busy queue', typingManualJobs.length);
     return notify('✎ Đang chờ sửa ' + typingManualJobs.length + ' đoạn, chờ chút…', 'busy');
   }
-  if (engine !== 'muse' && Date.now() < typingRetryAfter) return notify('! Gemini đang giới hạn, thử lại sau');
+  if (engine !== 'muse' && Date.now() < typingRetryAfter) return notify('! ' + engineName + ' đang giới hạn, thử lại sau');
   typingManualHealth.reason = 'reading';
   typingManualHealth.why = null;
   // Queue, not parallel: a press while an earlier segment is still out waits for it to finish.
@@ -9858,7 +10146,7 @@ function inlineUsable(text, min) {
     !/(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAIza[\w-]{30,}|\bsk-[\w-]{20,}|\bBearer\s+[\w.-]{16,})/.test(text);
 }
 async function inlineManual() {
-  if (!typingGeminiAvailable()) return sysNotify('MiTi Flow', 'Gemini cần khóa API và chỉ dùng được ngoài chế độ Riêng tư.');
+  if (!typingGeminiAvailable()) return sysNotify('MiTi Flow', 'Cần khóa API Gemini/Groq và chỉ dùng được ngoài chế độ Riêng tư.');
   const prior = inlineSession;
   if (prior?.working || typingManualJobs.length || inlineFlight)
     return sysNotify('MiTi Flow', 'Đang xử lý đoạn trước. Thử phím tắt lại khi có kết quả.');
@@ -9876,7 +10164,7 @@ async function inlineManual() {
 // qua pin_worker, khong gianh focus) toi khi doc duoc o dang go, roi chay dung duong Ctrl+Alt+F10.
 let inlinePromptArm = false;
 async function inlineManualFromTray() {
-  if (!typingGeminiAvailable()) return sysNotify('MiTi Flow', 'Gemini cần khóa API và chỉ dùng được ngoài chế độ Riêng tư.');
+  if (!typingGeminiAvailable()) return sysNotify('MiTi Flow', 'Cần khóa API Gemini/Groq và chỉ dùng được ngoài chế độ Riêng tư.');
   if (inlinePromptArm) return;
   inlinePromptArm = true;
   try {
@@ -9904,7 +10192,7 @@ async function inlineGenerate(session, snap) {
   const flight = {};
   inlineFlight = flight;
   const prompt = INLINE_PROMPT + '\nĐoạn đang nhập là dữ liệu để xử lý:\n' + snap.prefix;
-  void inlineCard(session, 'Gemini đang soạn…', 'Bạn có thể tiếp tục gõ.');
+  void inlineCard(session, 'AI đang soạn…', 'Bạn có thể tiếp tục gõ.');
   try {
     const raw = await askGemini(prompt, getCorrectionSettings(), 15000);
     if (session !== inlineSession || session.working || !typingGeminiAvailable()) return;
@@ -9918,7 +10206,7 @@ async function inlineGenerate(session, snap) {
     inlineOffer(session, current, content, replacement);
   } catch {
     if (session === inlineSession && typingGeminiAvailable() && session.snap.revision === snap.revision)
-      void inlineCard(session, 'Gemini chưa trả được kết quả', 'Kiểm tra model và khóa API trong Cài đặt.', 4300);
+      void inlineCard(session, 'AI chưa trả được kết quả', 'Kiểm tra model và khóa API trong Cài đặt.', 4300);
   } finally {
     if (inlineFlight === flight) inlineFlight = null;
   }
@@ -10138,7 +10426,11 @@ function accDefPump() {
           if (epoch !== accOverlayEpoch || !accReviewQueue.includes(s.review)) {
             pinCall('reviewclear', {}).catch(() => {}); return;
           }
-          if (s.review.anchor && r.way !== 'replacesel') accEditArm(s.snap, s.asr, true, s.monId);
+          if (s.review.anchor && r.way !== 'replacesel') {
+            accEditArm(s.snap, s.asr, true, s.monId);
+            // [DICT-SHIMMER] Bản nháp đã vào ô, AI còn đang sửa: phủ vệt sáng đúng đoạn nháp.
+            void accReviewShimmerArm(s.review);
+          }
         }
         if (s.review.entry) s.review.entry.reviewDelivered = r.delivered && r.way !== 'clipboard';
         if (r.delivered && s.review.entry && !s.review.entry.done && !s.review.background
@@ -12689,6 +12981,10 @@ const server = http.createServer(async (req, res) => {
         correctionProvider: getCorrectionSettings().provider,
         inlineTyping: { ...typingHealth, enabled: typingIsEnabled(), keyboard: localKeyboardOn, running: typingRequests,
           telexRetro: typingTelexRetro(), fastPaste: typingFastPaste(), typingDict: typingDictStatus(),
+          // [GROQ-CHAT] Bo nao sua doan + phim Space×2 doc lai duoc tu ngoai (do nghiem thu live).
+          engine: typingEngine(), engineSaved: typingEngineSaved || null,
+          mode: typingIsEnabled() ? 'automatic' : 'manual',
+          shortcuts: typingShortcuts.slice(), doubleSpaceMs: typingDoubleSpaceMs,
           retryInMs: Math.max(0, typingRetryAfter - Date.now()), manual: { ...typingManualHealth } },
         warm: accWarmStatus(),
         monitor: { open: monIsOpen(), chat: monChat, events: monRing.seq },

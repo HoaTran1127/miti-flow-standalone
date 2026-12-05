@@ -41,10 +41,12 @@
     const telexCard = el('section', { className: 'card', 'data-testid': 'miti-telex-card' });
     const keysCard = el('section', { className: 'card', 'data-testid': 'miti-typing-keys-card' });
     const spaceCard = el('section', { className: 'card', 'data-testid': 'miti-space-card' });
+    const scoreCard = el('section', { className: 'card', 'data-testid': 'miti-scoring-card' });
     const radialCard = el('section', { className: 'card', 'data-testid': 'miti-radial-card' });
     stack.appendChild(telexCard);
     stack.appendChild(keysCard);
     stack.appendChild(spaceCard);
+    stack.appendChild(scoreCard);
     stack.appendChild(radialCard);
 
     // Cụm phím tắt đặc trưng của trang, hiện ở góc phải topbar.
@@ -70,6 +72,14 @@
       'save-failed': 'Không ghi được tệp cài đặt.',
     };
 
+    // [GROQ-CHAT] Tên bộ não đang sửa đoạn — chip + câu chữ phải khớp lựa chọn thật.
+    const engineName = (w) => (w && w.engine === 'groq' ? 'Groq' : w && w.engine === 'muse' ? 'Muse' : 'Gemini');
+    const engineChip = (w, short) => {
+      const n = engineName(w);
+      return short ? n + ' sửa đoạn' : n + ' sửa văn bản';
+    };
+    const engineReady = (w) => !!(w && (w.keyReady !== undefined ? w.keyReady : w.hasKey));
+
     function setMsg(text, kind) { msg = text || ''; msgKind = kind || ''; }
 
     // Trả về true nếu backend nhận cài đặt (để chỗ gọi biết có nên vẽ lại theo dữ liệu mới).
@@ -78,7 +88,9 @@
       busy = true;
       setMsg('', '');
       paintTelex();
+      paintKeys();
       paintSpace();
+      paintScore();
       let ok = false;
       try {
         const r = await invoke('typing:save', { patch });
@@ -95,7 +107,9 @@
       } finally {
         busy = false;
         paintTelex();
+        paintKeys();
         paintSpace();
+        paintScore();
       }
       return ok;
     }
@@ -173,13 +187,39 @@
           el('p', { className: 'card-sub' }, 'Bấm vào ô rồi bấm tổ hợp thật trên bàn phím. Tổ hợp này dùng để gọi AI sửa đúng đoạn vừa gõ, dùng được ở mọi ô nhập liệu.')
         ),
         w && el('span', { className: 'status-chip ' + (w.engine === 'muse' ? 'ok' : '') },
-          w.engine === 'muse' ? 'Muse sửa văn bản' : 'Gemini sửa văn bản')
+          engineChip(w))
       ));
 
       if (!w) {
         keysCard.appendChild(el('div', { className: 'muted' }, 'Đang đọc phím tắt…'));
         return;
       }
+
+      // [GROQ-CHAT] Chọn rõ bộ não sửa đoạn: Tự động (theo nhà cung cấp AI sửa câu) / Muse /
+      // Gemini / Groq. Lưu thẳng vào `engineSaved`; backend là trọng tài cuối (invalid-engine).
+      const engOpts = [
+        ['auto', 'Tự động — ' + engineName(w)],
+        ['muse', 'Muse'],
+        ['gemini', 'Gemini'],
+        ['groq', 'Groq'],
+      ];
+      const engSel = el('select', {
+        'data-testid': 'miti-typing-engine',
+        disabled: busy,
+        onChange: (e) => {
+          const v = e.target.value;
+          void save({ engine: v === 'auto' ? null : v }, v === 'auto' ? 'Đã để AI sửa đoạn tự chọn theo nhà cung cấp.' : 'Đã chọn ' + v + ' sửa đoạn.');
+        },
+      }, ...engOpts.map(([val, text]) => el('option', { value: val }, text)));
+      engSel.value = (w.engineSaved || 'auto');
+      keysCard.appendChild(el('div', { className: 'row', style: { marginBottom: '12px', flexWrap: 'wrap', gap: '8px' } },
+        el('label', null, 'AI sửa đoạn ', engSel),
+        el('span', { className: 'muted' }, w.engine === 'muse'
+          ? 'Muse sửa cả câu qua phiên đã đăng nhập.'
+          : w.engine === 'groq'
+            ? (w.hasGroqKey ? 'Groq (Llama) trả qua api.groq.com.' : 'Cần khóa Groq — nhập ở tab Cài đặt.')
+            : (w.hasKey ? 'Gemini trả kết quả nhanh.' : 'Cần khóa Gemini — nhập ở tab Cài đặt.'))
+      ));
       if (!Rec) {
         keysCard.appendChild(el('div', { className: 'banner warn' }, 'Thiếu bộ ghi phím — hãy tải lại cửa sổ MiTi.'));
         return;
@@ -377,7 +417,7 @@
           el('h2', { className: 'card-title' }, 'Space × 2 & Hybrid Shimmer'),
           el('p', { className: 'card-sub' }, 'Bấm Space hai lần sau một đoạn để AI sửa ngay trong ô nhập liệu. Shimmer phủ cấp dòng khi đang xử lý.')
         ),
-        w && el('span', { className: 'status-chip' }, w.engine === 'muse' ? 'Muse sửa đoạn' : 'Gemini sửa đoạn')
+        w && el('span', { className: 'status-chip' }, engineChip(w, true))
       ));
 
       if (!w) {
@@ -440,6 +480,8 @@
       spaceCard.appendChild(el('div', { className: 'sep-title', style: { marginTop: '12px', marginBottom: '8px' } }, 'Chế độ xem lại / tự sửa'));
 
       const delivery = w.mode === 'automatic' ? 'auto' : 'review';
+      const canAuto = engineReady(w);
+      const autoWhy = ERR['key-required'].replace('Gemini', engineName(w));
       spaceCard.appendChild(el('div', { className: 'opt-grid' },
         el('button', {
           type: 'button',
@@ -455,16 +497,16 @@
           type: 'button',
           className: 'opt-card',
           'aria-pressed': delivery === 'auto' ? 'true' : 'false',
-          disabled: busy || !w.hasKey,
-          title: w.hasKey ? 'Áp dụng ngay sau khi AI trả kết quả' : 'Hãy lưu khóa API Gemini trước khi bật tự động.',
+          disabled: busy || !canAuto,
+          title: canAuto ? 'Áp dụng ngay sau khi AI trả kết quả' : autoWhy,
           onClick: () => {
-            // Chặn thật ở UI: chưa có khoá Gemini thì không gửi lệnh, báo lỗi tiếng Việt như bản gốc.
-            if (!w.hasKey) { toast(ERR['key-required'], true); setMsg(ERR['key-required'], 'warn'); paintSpace(); return; }
+            // Chặn thật ở UI: bộ não đang chọn chưa đủ điều kiện thì không gửi lệnh.
+            if (!canAuto) { toast(autoWhy, true); setMsg(autoWhy, 'warn'); paintSpace(); return; }
             void save({ mode: 'automatic' }, 'Đã chọn: tự sửa khi gõ.');
           },
         },
           el('div', { className: 'opt-h' }, 'Tự sửa (Auto)'),
-          el('div', { className: 'opt-d' }, w.hasKey ? 'Áp dụng ngay sau khi AI trả kết quả' : 'Hãy lưu khóa API Gemini trước khi bật tự động — thêm ở tab Cài đặt')
+          el('div', { className: 'opt-d' }, canAuto ? 'Áp dụng ngay sau khi AI trả kết quả' : autoWhy + ' — thêm ở tab Cài đặt')
         )
       ));
 
@@ -508,6 +550,7 @@
             max: '3.0',
             step: '0.1',
             value: sh.seconds,
+            'data-testid': 'miti-shimmer-seconds',
             style: { width: '130px' },
             onInput: (e) => { secOut.textContent = Number(e.target.value).toFixed(1) + 's'; },
             onChange: (e) => void save({ shimmer: { seconds: Number(e.target.value) } }, 'Đã đổi tốc độ Shimmer.'),
@@ -521,6 +564,7 @@
             max: '22',
             step: '1',
             value: sh.fontPx,
+            'data-testid': 'miti-shimmer-font',
             style: { width: '110px' },
             onInput: (e) => { fontOut.textContent = e.target.value + 'px'; },
             onChange: (e) => void save({ shimmer: { fontPx: Number(e.target.value) } }, 'Đã đổi cỡ khung Shimmer.'),
@@ -541,6 +585,56 @@
       ));
 
       if (msg) spaceCard.appendChild(el('div', { className: 'banner ' + msgKind, role: 'status', style: { marginTop: '10px' } }, msg));
+    }
+
+    // ---------- Card 4: Chấm điểm tự sửa (số thật từ backend) ----------
+    // [SCORING-UI] Không lặp lại công thức ở UI: đọc đúng bộ `scoring` backend dùng để quyết định
+    // gợi ý / tự thay. Bật/tắt và duyệt cặp nằm ở tab "Từ điển & Tự sửa".
+    function paintScore() {
+      clear(scoreCard);
+      const w = state && state.writing;
+      const sc = w && w.scoring;
+      scoreCard.appendChild(el('div', { className: 'card-head' },
+        el('div', null,
+          el('h2', { className: 'card-title' }, 'Từ điển & chấm điểm tự sửa'),
+          el('p', { className: 'card-sub' }, 'MiTi cộng điểm cho từng lần sửa đã học; đủ ngưỡng thì gợi ý hoặc tự thay khi bạn gõ.')),
+        w && el('span', { className: 'status-chip ' + (w.typingDict ? 'ok' : '') },
+          w.typingDict ? 'đang theo từ điển' : 'đang tắt')
+      ));
+
+      if (!sc) {
+        scoreCard.appendChild(el('div', { className: 'muted' }, 'Đang đọc ngưỡng điểm…'));
+        return;
+      }
+      const wts = sc.weights || {};
+      const chip = (k, v) => el('div', { className: 'kv' }, el('span', null, k), el('b', null, String(v)));
+      scoreCard.appendChild(el('div', { className: 'kv-grid' },
+        chip('Gợi ý từ', sc.suggestMin + ' điểm'),
+        chip('Tự thay từ', sc.autoScore + ' điểm'),
+        chip('AI sửa đoạn cần', '≥ ' + sc.aiMin + ' cặp'),
+        chip('Giữ khi gõ đúng', '≥ ' + sc.ratioUp),
+        chip('Bỏ khi gõ sai', '≤ ' + sc.ratioDown),
+        chip('Hoàn tác tối đa', sc.undoMax + ' lần')
+      ));
+      scoreCard.appendChild(el('div', { className: 'muted', 'data-testid': 'miti-scoring-weights', style: { marginTop: '10px' } },
+        'Điểm mỗi lần: chấp nhận gợi ý +' + sc.weights.accept[0] + '/' + sc.weights.accept[1] + '/' + sc.weights.accept[2] +
+        ' · AI sửa +' + wts.aiFix + ' · Telex +' + wts.telex + ' · gõ đúng +' + wts.autoHit + ' · hoàn tác ' + wts.undo +
+        '. Điểm tự thay ' + sc.autoScore + ', gợi ý từ ' + sc.suggestMin + '.'));
+
+      scoreCard.appendChild(el('div', { className: 'row', style: { marginTop: '10px', gap: '6px', flexWrap: 'wrap' } },
+        el('button', {
+          type: 'button', className: 'btn', 'data-testid': 'miti-scoring-open-dict',
+          onClick: () => {
+            const R = window.MitiHubRouter;
+            if (R && typeof R.go === 'function') void R.go('dictionary');
+          },
+        }, 'Mở Từ điển & cặp sửa đã học'),
+        !w.typingDict && el('button', {
+          type: 'button', className: 'btn primary',
+          disabled: busy,
+          onClick: () => void save({ typingDict: true }, 'Đã bật tự sửa theo từ điển.'),
+        }, 'Bật tự sửa theo từ điển')
+      ));
     }
 
     // ---------- Card 3: Radial Menu ----------
@@ -768,6 +862,7 @@
     paintTelex();
     paintKeys();
     paintSpace();
+    paintScore();
     paintRadial();
 
     // [DOIT3-5.5] Bật tự làm mới 3000 ms khi tab đang mở; hàm dọn bên dưới clearInterval.

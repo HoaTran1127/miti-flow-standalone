@@ -55,10 +55,12 @@
     };
     const geminiWhy = (code) => GEMINI_ERRS[code] || ('Lỗi Gemini: ' + (code || 'không rõ'));
 
+    const aiCard = el('section', { className: 'card', 'data-testid': 'miti-ai-card' });
     const museCard = el('section', { className: 'card', 'data-testid': 'miti-muse-card' });
     const geminiCard = el('section', { className: 'card', 'data-testid': 'miti-gemini-card' });
     const keyCard = el('section', { className: 'card', 'data-testid': 'miti-hotkeys-card' });
     const logCard = el('section', { className: 'card', 'data-testid': 'miti-log-card' });
+    stack.appendChild(aiCard);
     stack.appendChild(museCard);
     stack.appendChild(geminiCard);
     stack.appendChild(keyCard);
@@ -77,6 +79,238 @@
         },
       }, 'Mở Theo dõi'),
     ];
+
+    // [GROQ-CHAT] Khóa/chat model Groq nằm chung khối với 4 lựa chọn AI sửa câu.
+    let groq = null;
+    let groqKeyDraft = '';
+    let groqModelDraft = '';
+    let groqBusy = false;
+    let groqMsg = '';
+
+    const GROQ_ERRS = {
+      'invalid-key': 'Khóa Groq không đúng định dạng.',
+      'invalid-model': 'Model Groq không hợp lệ.',
+      encryption: 'Máy không mã hoá được khóa, chưa lưu.',
+      private: 'Đang ở Riêng tư: không gọi Groq.',
+      'groq-private': 'Đang ở Riêng tư: không gọi Groq.',
+      'key-required': 'Nhập khóa Groq trước.',
+      'groq-key': 'Không giải mã được khóa đã lưu. Hãy nhập lại khóa.',
+      'groq-http-401': 'Groq từ chối khóa (401). Kiểm tra lại khóa.',
+      'groq-http-403': 'Groq không cho phép truy cập (403).',
+      'groq-http-429': 'Groq báo hết hạn mức (429). Thử lại sau.',
+      'groq-network': 'Không kết nối được api.groq.com.',
+      'groq-timeout': 'Groq không trả lời kịp.',
+      'groq-no-chat': 'Khóa hợp lệ nhưng tài khoản không có model chat.',
+      'groq-cooldown': 'Groq đang tạm dừng sau lỗi hết hạn mức (429).',
+      unavailable: 'Không gọi được backend.',
+    };
+    const groqWhy = (code) => GROQ_ERRS[code] || ('Lỗi Groq: ' + (code || 'không rõ'));
+
+    // ---------- AI sửa câu: chọn rõ một bộ não ----------
+    function paintAi() {
+      clear(aiCard);
+      const priv = !!(ai && ai.private);
+      const st = (ai && ai.status) || {};
+      const g = groq || (ai && ai.groq) || {};
+      const chat = g.chat || { hasKey: false, model: '', models: [] };
+      const provider = st.provider || 'muse';
+      if (!groqModelDraft && chat.model) groqModelDraft = chat.model;
+
+      aiCard.appendChild(el('div', { className: 'card-head' },
+        el('div', null,
+          el('h2', { className: 'card-title' }, 'AI sửa câu'),
+          el('p', { className: 'card-sub' }, 'Chọn đúng một bộ não cho lời đọc chính tả, Space × 2 và Viết prompt. Khóa API lưu bằng kho bảo mật của hệ điều hành.')),
+        el('span', { className: 'status-chip ' + (priv ? 'warn' : 'ok') },
+          priv ? 'Riêng tư: 0 byte ra ngoài'
+            : provider === 'groq' ? 'Groq'
+            : provider === 'gemini' ? 'Gemini Fast-Lane' : 'Muse')
+      ));
+
+      const peer = (id, title, note, pressed) => el('button', {
+        type: 'button', className: 'opt-card', 'data-testid': 'miti-ai-peer-' + id,
+        'aria-pressed': pressed ? 'true' : 'false',
+        disabled: busy,
+        onClick: () => void chooseAi(id),
+      },
+        el('div', { className: 'opt-h' }, title),
+        el('div', { className: 'opt-d' }, note)
+      );
+
+      aiCard.appendChild(el('div', { className: 'opt-grid', 'data-testid': 'miti-ai-peers', style: { marginBottom: '12px' } },
+        peer('muse', 'Muse', st.muse && st.muse.ready ? 'Phiên đã đăng nhập, sẵn sàng' : 'Sửa cả câu qua phiên Muse đã đăng nhập', !priv && provider === 'muse'),
+        peer('gemini', 'Gemini', (st.hasMainKey !== undefined ? st.hasMainKey : st.hasKey) ? 'Đã có khóa Gemini' : 'Cần nhập khóa Gemini bên dưới', !priv && provider === 'gemini'),
+        peer('groq', 'Groq', chat.hasKey ? 'Llama trên api.groq.com' : 'Cần nhập khóa Groq bên dưới', !priv && provider === 'groq'),
+        peer('private', 'Riêng tư', 'Tắt mọi AI, chỉ chép lời trên máy', priv)
+      ));
+
+      if (priv) {
+        aiCard.appendChild(el('div', { className: 'banner warn', role: 'status', 'data-testid': 'miti-ai-private-note' },
+          'Đang ở Riêng tư: Muse, Gemini và Groq đều tắt, 0 byte ra ngoài. Chọn Muse/Gemini/Groq để bật lại AI sửa câu.'));
+      }
+
+      // Khối khóa Groq hiện khi đang chọn Groq hoặc người dùng vừa bấm thẻ Groq.
+      const showGroq = !priv && (provider === 'groq' || !chat.hasKey && aiPicked === 'groq');
+      if (showGroq) {
+        const keySaved = !!chat.hasKey;
+        const keyIn = el('input', {
+          type: 'password', autoComplete: 'new-password',
+          'data-testid': 'miti-groq-chat-key',
+          placeholder: keySaved ? 'Đã lưu khóa Groq (nhập mới để thay)…' : 'Groq API key (gsk_…)',
+          value: groqKeyDraft,
+          style: { flex: '1', minWidth: '220px' },
+          disabled: groqBusy,
+          onInput: (e) => { groqKeyDraft = e.target.value; },
+        });
+        const chats = Array.isArray(chat.models) && chat.models.length ? chat.models : [chat.model || 'llama-3.3-70b-versatile'];
+        const modelSel = el('select', {
+          'data-testid': 'miti-groq-chat-model',
+          disabled: groqBusy,
+          onChange: (e) => { groqModelDraft = e.target.value; },
+        }, ...chats.map((m) => el('option', { value: m }, m)));
+        modelSel.value = chats.includes(groqModelDraft) ? groqModelDraft : chats[0];
+
+        aiCard.appendChild(el('div', { 'data-testid': 'miti-groq-chat', className: 'backup-box' },
+          el('div', { className: 'card-head sub' },
+            el('div', null,
+              el('h3', { className: 'card-title sm' }, 'Khóa Groq dùng cho sửa câu'),
+              el('p', { className: 'card-sub' }, 'Dùng chung khóa với Groq Whisper ở tab Giọng nói. Khóa không bao giờ hiện lại trong log.')),
+            el('span', { className: 'status-chip ' + (keySaved ? 'ok' : '') }, keySaved ? 'đã lưu khóa' : 'chưa có khóa')
+          ),
+          el('div', { className: 'row', style: { flexWrap: 'wrap', gap: '6px' } }, keyIn, modelSel),
+          el('div', { className: 'row', style: { marginTop: '8px', flexWrap: 'wrap', gap: '6px' } },
+            el('button', {
+              type: 'button', className: 'btn primary', disabled: groqBusy || priv,
+              'data-testid': 'miti-groq-chat-save',
+              onClick: () => void saveGroqChat(),
+            }, groqBusy ? 'Đang lưu…' : 'Lưu khóa Groq'),
+            el('button', {
+              type: 'button', className: 'btn', disabled: groqBusy || priv || (!groqKeyDraft.trim() && !keySaved),
+              'data-testid': 'miti-groq-chat-models',
+              onClick: () => void fetchGroqChatModels(),
+            }, 'Tải model Groq'),
+            el('button', {
+              type: 'button', className: 'btn', disabled: groqBusy || priv || !keySaved,
+              'data-testid': 'miti-groq-chat-test',
+              onClick: () => void testGroqChat(),
+            }, 'Kiểm tra Groq')
+          ),
+          groqMsg && el('div', { role: 'status', className: 'muted', 'data-testid': 'miti-groq-chat-msg', style: { marginTop: '8px' } }, groqMsg)
+        ));
+      } else if (provider === 'gemini' && !(st.hasKey && !st.hasMainKey)) {
+        // Gemini chọn rồi nhưng thiếu khóa chính: chỉ đường, không tự nhảy focus.
+        aiCard.appendChild(el('div', { className: 'muted', 'data-testid': 'miti-ai-gemini-hint', style: { marginTop: '8px' } },
+          st.hasKey ? 'Đã có khóa Gemini dự phòng — nhập khóa chính ở thẻ Gemini API bên dưới.' : 'Nhập khóa Gemini ở thẻ Gemini API bên dưới rồi bấm Lưu cấu hình AI.'));
+      }
+
+      if (aiMsg) aiCard.appendChild(el('div', { className: 'banner ' + (aiMsgKind || 'warn'), role: 'status', style: { marginTop: '10px' } }, aiMsg));
+    }
+
+    let aiPicked = '';
+    let aiMsg = '';
+    let aiMsgKind = '';
+
+    async function chooseAi(id) {
+      if (busy) return;
+      aiMsg = ''; aiMsgKind = '';
+      if (id === 'private') {
+        const r = await museOp('prefs', { patch: { accMode: 'private' } }).catch(() => null);
+        if (!r || r.error) { toast('Chưa đổi được chế độ Riêng tư.', true); return; }
+        aiPicked = '';
+        toast('Đã bật Riêng tư: mọi AI tắt, 0 byte ra ngoài.');
+        await reloadAi();
+        paintAll();
+        return;
+      }
+      if (ai && ai.private) {
+        const r = await museOp('prefs', { patch: { accMode: 'accurate' } }).catch(() => null);
+        if (!r || r.error) { toast('Chưa tắt được Riêng tư.', true); return; }
+        await reloadAi();
+      }
+      aiPicked = id;
+      const st = (ai && ai.status) || {};
+      const chat = (ai && ai.groq && ai.groq.chat) || {};
+      if (id === 'groq' && !chat.hasKey) {
+        aiMsg = 'Nhập khóa Groq rồi bấm "Lưu khóa Groq" để dùng Groq sửa câu.';
+        aiMsgKind = 'warn';
+        paintAll();
+        return;
+      }
+      if (id === 'gemini' && !st.hasKey) {
+        aiMsg = 'Nhập khóa Gemini ở thẻ Gemini API bên dưới rồi bấm Lưu cấu hình AI.';
+        aiMsgKind = 'warn';
+        paintAll();
+        return;
+      }
+      await saveCorrection(id);
+    }
+
+    async function saveGroqChat() {
+      if (groqBusy || busy) return;
+      groqBusy = true;
+      groqMsg = '';
+      paintAi();
+      const key = groqKeyDraft.trim();
+      const r = await museOp('correction-groq-chat-save', {
+        key: key || undefined,
+        model: groqModelDraft || undefined,
+      }).catch(() => null);
+      if (r && r.ok) {
+        groq = r;
+        ai = Object.assign({}, ai, { groq: r });
+        if (key) groqKeyDraft = '';
+        const cs = await museOp('correction-save', { provider: 'groq', model: modelDraft }).catch(() => null);
+        if (cs && cs.ok) {
+          aiPicked = 'groq';
+          groqMsg = 'Đã lưu khóa Groq — Groq đang sửa câu.';
+          await reloadAi();
+        } else {
+          groqMsg = 'Đã lưu khóa nhưng chưa đổi được nhà cung cấp: ' + geminiWhy(cs && cs.error);
+        }
+        if (r.modelsError) groqMsg += ' (không tải được danh sách model: ' + groqWhy(r.modelsError) + ')';
+      } else {
+        groqMsg = groqWhy(r && r.error);
+        toast(groqMsg, true);
+      }
+      groqBusy = false;
+      paintAll();
+    }
+
+    async function fetchGroqChatModels() {
+      if (groqBusy || busy) return;
+      groqBusy = true; groqMsg = ''; paintAi();
+      const r = await museOp('correction-groq-chat-models').catch(() => null);
+      if (r && r.ok) {
+        groq = r;
+        ai = Object.assign({}, ai, { groq: r });
+        const list = (r.chat && r.chat.models) || [];
+        if (list.length) groqModelDraft = (r.chat && r.chat.model) || list[0];
+        groqMsg = 'Đã tải ' + list.length + ' model chat Groq.';
+      } else {
+        groqMsg = groqWhy(r && r.error);
+        toast(groqMsg, true);
+      }
+      groqBusy = false;
+      paintAll();
+    }
+
+    async function testGroqChat() {
+      if (groqBusy || busy) return;
+      groqBusy = true; groqMsg = ''; paintAi();
+      // Bảo đảm backend kiểm đúng Groq rồi mới gọi thử (correction-test bám provider đã lưu).
+      const cs = await museOp('correction-save', { provider: 'groq', model: modelDraft }).catch(() => null);
+      const r = cs && cs.ok ? await museOp('correction-test').catch(() => null) : cs;
+      if (r && r.ok) groqMsg = 'Kết nối Groq thành công.';
+      else { groqMsg = groqWhy(r && r.error); toast(groqMsg, true); }
+      groqBusy = false;
+      await reloadAi();
+      paintAll();
+    }
+
+    function paintAll() {
+      paintAi();
+      paintMuse();
+      paintGemini();
+    }
 
     // ---------- Muse VM ----------
     function paintMuse() {
@@ -196,34 +430,6 @@
             (nErr.detail ? ' — ' + nErr.detail : '') +
             '. MiTi vẫn sửa câu bằng Gemini Fast-Lane hoặc cửa sổ Muse thường.'));
         }
-
-        // ---------- [DOIT2 / 6.3] Mốc khởi động nguội ----------
-        // Đúng bộ số `connectMs` / `firstMs` / `total` / `via` mà backend ghi ở nhánh Noise
-        // (xem `museColdSegRecord` ↔ `..\src\muse-backend.js` dòng 3002 / 3038 / 3049) và cửa sổ
-        // Theo dõi Muse cũng đọc — hai nơi không thể lệch nhau vì cùng một biến `museColdSeg`.
-        const cs = (muse.coldStart && muse.coldStart.seg) || null;
-        const ms = (v) => (typeof v === 'number' && isFinite(v) ? fmtNum(Math.round(v)) + ' ms' : '—');
-        museCard.appendChild(el('div', { className: 'cold-seg', 'data-testid': 'miti-muse-coldstart' },
-          el('div', { className: 'card-head sub' },
-            el('div', null,
-              el('h3', { className: 'card-title sm' }, 'Khởi động nguội gần nhất'),
-              el('p', { className: 'card-sub' }, 'Tách riêng thời gian mở kết nối Noise với thời gian Muse nghĩ ra chữ. Cùng số với cửa sổ Theo dõi Muse (Ctrl+Alt+L).')
-            ),
-            cs && el('span', { className: 'status-chip ' + (cs.reused ? '' : 'ok') },
-              cs.reused ? 'dùng lại kết nối' : (cs.via === 'noise' ? 'Noise' : (cs.via || 'noise')))
-          ),
-          cs
-            ? el('div', { className: 'kv-grid' },
-              el('div', { className: 'kv' }, el('span', null, 'Mở kết nối'), el('b', { 'data-testid': 'miti-muse-connect' }, ms(cs.connect))),
-              el('div', { className: 'kv' }, el('span', null, 'Token đầu tiên'), el('b', { 'data-testid': 'miti-muse-first' }, ms(cs.first))),
-              el('div', { className: 'kv' }, el('span', null, 'Tổng lượt'), el('b', { 'data-testid': 'miti-muse-total' }, ms(cs.total))),
-              el('div', { className: 'kv' }, el('span', null, 'Ack'), el('b', { 'data-testid': 'miti-muse-ack' }, ms(cs.ack))),
-              el('div', { className: 'kv' }, el('span', null, 'Đường đi'), el('b', { 'data-testid': 'miti-muse-via' }, cs.via || 'noise')),
-              el('div', { className: 'kv' }, el('span', null, 'Đo lúc'), el('b', null,
-                cs.at ? new Date(cs.at).toLocaleTimeString('vi-VN') : '—'))
-            )
-            : el('div', { className: 'muted', 'data-testid': 'miti-muse-coldstart-empty' },
-              'Chưa có lượt nào mở kết nối Noise kể từ khi mở MiTi. Số sẽ hiện sau lượt sửa câu đầu tiên trên đường Noise.')));
       }
     }
 
@@ -232,7 +438,6 @@
       clear(geminiCard);
       const priv = !!(ai && ai.private);
       const st = (ai && ai.status) || {};
-      const provider = st.provider || 'muse';
       modelDraft = st.model || modelDraft;
 
       geminiCard.appendChild(el('div', { className: 'card-head' },
@@ -243,24 +448,8 @@
           st.hasKey ? 'đã lưu khóa' : 'chưa có khóa')
       ));
 
-      geminiCard.appendChild(el('div', { className: 'opt-grid', style: { marginBottom: '14px' } },
-        el('button', {
-          type: 'button', className: 'opt-card', 'aria-pressed': provider === 'muse' ? 'true' : 'false',
-          disabled: priv,
-          onClick: () => void saveCorrection('muse'),
-        },
-          el('div', { className: 'opt-h' }, 'Muse (mặc định)'),
-          el('div', { className: 'opt-d' }, 'Sửa cả câu qua phiên Muse đã đăng nhập')
-        ),
-        el('button', {
-          type: 'button', className: 'opt-card', 'aria-pressed': provider === 'gemini' ? 'true' : 'false',
-          disabled: priv,
-          onClick: () => void saveCorrection('gemini'),
-        },
-          el('div', { className: 'opt-h' }, 'Gemini Fast-Lane'),
-          el('div', { className: 'opt-d' }, st.hasKey ? 'Trả nhanh khi Muse chưa sẵn sàng' : 'Cần nhập khóa bên dưới trước')
-        )
-      ));
+      // [AI-PEER] Khối chọn Muse/Gemini đã chuyển sang thẻ "AI sửa câu" ở trên. Thẻ này chỉ
+      // còn khóa + model + khóa dự phòng của Gemini, đúng thứ tự gốc.
 
       // [FIX-SSOT] Ô nhập này là KHÓA CHÍNH: câu gợi ý phải theo `hasMainKey` (backend mới trả),
       // không theo `hasKey` gộp (khóa dự phòng không thay được ô khóa chính).
@@ -404,15 +593,26 @@
         backupFeedback = GEMINI_KEY_ERRS[r && r.error] || geminiWhy(r && r.error);
         toast(backupFeedback, true);
       }
-      paintGemini();
+      paintAll();
     }
 
     async function saveCorrection(provider) {
-      const r = await museOp('correction-save', { provider, model: modelDraft });
-      if (r && r.ok) { toast(provider === 'gemini' ? 'Đã chọn Gemini Fast-Lane.' : 'Đã chọn Muse.'); await reloadAi(); }
-      else toast('Chưa đổi được nhà cung cấp: ' + geminiWhy(r && r.error), true);
-      paintMuse();
-      paintGemini();
+      if (busy) return;
+      busy = true;
+      aiMsg = ''; aiMsgKind = '';
+      paintAll();
+      const r = await museOp('correction-save', { provider, model: modelDraft }).catch(() => null);
+      busy = false;
+      if (r && r.ok) {
+        aiPicked = '';
+        toast(provider === 'groq' ? 'Đã chọn Groq sửa câu.' : provider === 'gemini' ? 'Đã chọn Gemini Fast-Lane.' : 'Đã chọn Muse.');
+        await reloadAi();
+      } else {
+        aiMsg = 'Chưa đổi được nhà cung cấp: ' + (provider === 'groq' ? groqWhy(r && r.error) : geminiWhy(r && r.error));
+        aiMsgKind = 'warn';
+        toast(aiMsg, true);
+      }
+      paintAll();
     }
 
     // ---------- Phím tắt ----------
@@ -499,9 +699,15 @@
     }
 
     async function reloadAi() {
-      const r = await invoke('ai:state').catch(() => null);
+      const [r, snap] = await Promise.all([
+        invoke('ai:state').catch(() => null),
+        invoke('ai:status').catch(() => null),
+      ]);
       if (!alive || !r || r.error) return;
       ai = r;
+      // [GROQ-CHAT] `ai:state` chỉ có correctionPublic (không kèm Groq) — bổ sung từ snapshot
+      // chung mà footer cũng đọc, để thẻ "AI sửa câu" và footer không lệch nhau.
+      if (snap && !snap.error) ai.groq = snap.groq || null;
       if (r.status && r.status.model) modelDraft = r.status.model;
     }
 
@@ -510,6 +716,7 @@
     const tail = await invoke('sys:logTail', { lines: 200 }).catch(() => null);
     if (tail && tail.ok) logs = tail;
 
+    paintAi();
     paintMuse();
     paintGemini();
     paintKeys();
