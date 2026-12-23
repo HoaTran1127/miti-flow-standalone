@@ -20,19 +20,6 @@
       </div>
 
       <nav class="rail-nav" id="rail-nav">
-        <button type="button" class="nav-btn" data-tab="dictation" aria-current="page" data-testid="miti-dictation-nav">
-          <span class="nav-ico" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
-              <rect x="9" y="3" width="6" height="11" rx="3"></rect>
-              <path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"></path>
-            </svg>
-          </span>
-          <span class="nav-text">
-            <span class="nav-label">Đọc chính tả &amp; Nhật ký</span>
-            <span class="nav-hint">Lịch sử · Sổ tay nháp</span>
-          </span>
-        </button>
-
         <button type="button" class="nav-btn" data-tab="transform" aria-current="false" data-testid="miti-transform-nav">
           <span class="nav-ico" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
@@ -73,7 +60,7 @@
           </span>
         </button>
 
-        <button type="button" class="nav-btn" data-tab="voice" aria-current="false" data-testid="miti-voice-nav">
+        <button type="button" class="nav-btn" data-tab="voice" aria-current="page" data-testid="miti-voice-nav">
           <span class="nav-ico" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 2a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V5a3 3 0 0 1 3-3z"></path>
@@ -106,7 +93,7 @@
     <div class="workspace">
       <header class="topbar">
         <div class="topbar-left">
-          <h1 id="page-title">Đọc chính tả &amp; Nhật ký</h1>
+          <h1 id="page-title">Giọng nói &amp; Micro</h1>
           <span id="dictation-badge" class="status-chip" hidden></span>
         </div>
         <div class="topbar-right">
@@ -169,7 +156,6 @@
 
   <script src="./api.js"></script>
   <script src="./recorder.js"></script>
-  <script src="./pages/dictation.js"></script>
   <script src="./pages/transform.js"></script>
   <script src="./pages/dictionary.js"></script>
   <script src="./pages/typing.js"></script>

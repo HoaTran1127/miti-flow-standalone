@@ -29,6 +29,10 @@ if (process.platform === 'win32') {
 }
 
 const quitRequested = process.argv.includes('--quit-app');
+// [LAUNCH-AT-STARTUP] Windows Login Item chay lai dung .exe nay voi co `--autostart`;
+// khi co co nay app chi vao khay, khong mo cua so Cai dat.
+const autostartRequested = process.argv.includes('--autostart');
+const AUTOSTART_ARGS = ['--autostart'];
 // --import-legacy-history[=<path>]: nhap lich su CHI DOC tu flow.sqlite cua ban cu roi thoat.
 const importLegacyArg = process.argv.find((a) => a === '--import-legacy-history' || a.startsWith('--import-legacy-history='));
 const gotLock = app.requestSingleInstanceLock({ quitRequested });
@@ -91,6 +95,11 @@ if (!gotLock || quitRequested) {
         if (quitPromise) return;
         e.preventDefault();
         w.hide();
+      });
+      // [FIX-MOUSE-B] Chuot 4/5 (Back/Forward) tren cua so Hub chi de chon phim mic/go chu,
+      // khong duoc dieu huong trang. Chan app-command de Chromium khong lui/len lich su.
+      w.on('app-command', (e, command) => {
+        if (command === 'browser-backward' || command === 'browser-forward') e.preventDefault();
       });
       w.on('closed', () => {
         if (hubWin === w) hubWin = null;
@@ -185,10 +194,26 @@ if (!gotLock || quitRequested) {
     backend.storeSave();
     if (backend.accIsPrivate()) backend.accPrivateCleanup();
     if (backend.accModeOf(s.prefs) !== mode0) {
+      if (!backend.accIsPrivate()) void backend.typingDictSyncNow(false);
       sendToHub('miti:mode-changed', { mode: backend.accModeOf(s.prefs) });
     }
     tray.rebuild();
     return s.prefs;
+  }
+
+  // [LAUNCH-AT-STARTUP] Login Item that cua Windows. `process.defaultApp` = dang chay bang electron.exe
+  // (dev): phai truyen them duong dan app thi muc khoi dong moi mo duoc; ban dong goi chi can `--autostart`.
+  function loginItemOptions(openAtLogin) {
+    const args = process.defaultApp ? [path.resolve(process.argv[1]), ...AUTOSTART_ARGS] : AUTOSTART_ARGS.slice();
+    return { openAtLogin: !!openAtLogin, path: process.execPath, args };
+  }
+  function startupState() {
+    try {
+      const s = app.getLoginItemSettings(loginItemOptions(false));
+      return { ok: true, enabled: !!s.openAtLogin, launchedAtLogin: !!s.wasOpenedAtLogin };
+    } catch (e) {
+      return { ok: false, enabled: false, error: String((e && e.message) || e) };
+    }
   }
 
   function registerIpc() {
@@ -370,6 +395,19 @@ if (!gotLock || quitRequested) {
     ipcMain.handle('settings:setShortcuts', (_ev, patch = {}) => micCoordinator.saveSettings(patch));
     ipcMain.handle('settings:getAudioDevices', () => micCoordinator.listAudioDevices());
     ipcMain.handle('settings:setAudioDevice', (_ev, opts = {}) => micCoordinator.saveSettings({ deviceId: opts.deviceId }));
+    // [LAUNCH-AT-STARTUP] Doc trang thai THAT tu Windows; ghi thi dat/go Login Item roi doc lai
+    // de tra ve dung cai he thong da ap (khong tin gia tri minh vua gui).
+    ipcMain.handle('settings:getStartup', () => startupState());
+    ipcMain.handle('settings:setStartup', (_ev, opts = {}) => {
+      const enabled = !!opts.enabled;
+      try {
+        app.setLoginItemSettings(loginItemOptions(enabled));
+      } catch (e) {
+        return { ok: false, enabled: false, error: String((e && e.message) || e) };
+      }
+      try { if (db) db.setMeta('launchAtStartup', enabled ? '1' : '0'); } catch {}
+      return startupState();
+    });
     // [DOIT2] Ô Key Recorder đang chờ bấm phím → tạm ngắt hook nền (`micwatch` + `typingmanualscope`).
     // Chỉ bật/tắt cờ, không ghi file, không đổi tổ hợp đang lưu. Phục hồi ngay khi ghi xong / blur.
     ipcMain.on('hotkeys:capture', (_ev, payload = {}) => {
@@ -517,12 +555,23 @@ if (!gotLock || quitRequested) {
     ipcMain.handle('dict:upsert', async (_ev, item = {}) => {
       if (!db) return { error: 'unavailable' };
       try {
+        const phrase = String(item.phrase || item.word || '').trim();
+        const prev = db.listDictionary({ includeDeleted: true }).find(r => (item.id && r.id === String(item.id)) || (!item.id && r.phrase === phrase)) || null;
         const row = db.upsertDictionary(item);
+        let pair = null, pairError = '';
         syncDictionaryToStore();
         backend.storeSave();
+        // [MANUAL-PAIR] Both sides filled: force "tự sửa khi bấm Space" (default ON) for typing swaps.
+        if (row && !row.isSnippet) {
+          const to = String(row.replacement || '').trim();
+          if (to) {
+            pair = backend.typingDictManualPair(row.phrase, to, item.autoPair !== false);
+            if (pair && pair.error) pairError = pair.error;
+          } else if (prev && prev.replacement) backend.typingDictManualPair(prev.phrase, prev.replacement, false);
+        }
         await liveTypingDict();
         sendToHub('dictionary:needsUpdate', {});
-        return { ok: true, item: row ? Object.assign({}, row, { points: backend.dictPoints(row) }) : null };
+        return { ok: true, item: row ? Object.assign({}, row, { points: backend.dictPoints(row) }) : null, pair, pairError };
       } catch (e) {
         return { error: String((e && e.message) || e) };
       }
@@ -530,12 +579,29 @@ if (!gotLock || quitRequested) {
 
     ipcMain.handle('dict:delete', async (_ev, opts = {}) => {
       if (!db || !opts.id) return { ok: false, error: 'missing-id' };
+      const prev = db.listDictionary({ includeDeleted: true }).find(r => r.id === String(opts.id)) || null;
       const ok = db.deleteDictionary(opts.id);
+      if (ok && prev && !prev.isSnippet && prev.replacement) backend.typingDictManualPair(prev.phrase, prev.replacement, false);
       syncDictionaryToStore();
       backend.storeSave();
       await liveTypingDict();
       sendToHub('dictionary:needsUpdate', {});
       return { ok };
+    });
+
+    // [MANUAL-PAIR] Bật/tắt "tự sửa" cho một mục đã có đủ 2 vế, áp dụng ngay xuống worker.
+    ipcMain.handle('dict:autoPair', async (_ev, opts = {}) => {
+      if (!db) return { error: 'unavailable' };
+      const row = db.listDictionary({ includeDeleted: true }).find(r => r.id === String(opts.id || '')) || null;
+      if (!row || row.isDeleted || row.isSnippet) return { error: 'not-found' };
+      const to = String(row.replacement || '').trim();
+      if (!to) return { error: 'no-replacement' };
+      const r = backend.typingDictManualPair(row.phrase, to, !!opts.on);
+      if (r && r.error) return r;
+      backend.storeSave();
+      await liveTypingDict();
+      sendToHub('dictionary:needsUpdate', {});
+      return { ok: true, on: !!(r && r.on), item: Object.assign({}, row, { points: backend.dictPoints(row) }) };
     });
 
     ipcMain.handle('dict:star', async (_ev, opts = {}) => {
@@ -753,6 +819,25 @@ if (!gotLock || quitRequested) {
       onMicLevel: (lv) => sendToHub('mic:level', lv),
     });
     syncDictionaryToStore();
+    // [MANUAL-PAIR-MIGRATE] One-time: a pair added manually before this build (vd: "flơ" -> "Flow")
+    // only reached the read dictionary. Non-Vietnamese inputs become "tự sửa" so Space fixes them
+    // without the user re-saving. Valid Vietnamese words stay "Chỉ gợi ý" until the user opts in.
+    try {
+      const s = backend.storeGet();
+      const prefs = s.prefs || (s.prefs = {});
+      if (!prefs.manualPairMigrated) {
+        let n = 0;
+        for (const r of db.listDictionary({ isSnippet: false })) {
+          const from = String(r.phrase || '').trim(), to = String(r.replacement || '').trim();
+          if (!r.manualEntry || !to || backend.isValidVietnameseWord(from)) continue;
+          const pair = backend.typingDictManualPair(from, to, true);
+          if (pair && pair.ok) n++;
+        }
+        prefs.manualPairMigrated = true;
+        backend.storeSave();
+        if (n) console.log('[dict] manual typing pairs migrated: ' + n);
+      }
+    } catch {}
 
     // [UI5TAB] Backend can cua so mic an de do muc am that (tab "Giong noi").
     globalThis.__mitiMicCoordinator = micCoordinator;
@@ -776,7 +861,7 @@ if (!gotLock || quitRequested) {
       },
     });
 
-    if (!process.argv.includes('--hidden')) {
+    if (!process.argv.includes('--hidden') && !autostartRequested) {
       await openHubWindow();
     }
   });

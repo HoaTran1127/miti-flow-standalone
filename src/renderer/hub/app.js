@@ -4,7 +4,6 @@
   const { invoke, on, toast, el, clear, openModal } = window.MitiHub;
 
   const PAGES = [
-    { key: 'dictation', title: 'Đọc chính tả & Nhật ký', actionKey: 'dictationActions' },
     { key: 'transform', title: 'Biến đổi & Prompt', actionKey: 'transformActions' },
     { key: 'dictionary', title: 'Từ điển & Tự sửa', actionKey: 'dictionaryActions' },
     { key: 'typing', title: 'Gõ chữ & Radial', actionKey: 'typingActions' },
@@ -21,8 +20,8 @@
 
   // Tên tab cũ (bookmark, lệnh từ backend, tray) vẫn phải mở đúng tab mới.
   const ALIASES = {
-    dictation: 'dictation', history: 'dictation', logs: 'dictation', sessions: 'dictation',
-    scratchpad: 'dictation', home: 'dictation',
+    dictation: 'voice', history: 'voice', logs: 'voice', sessions: 'voice',
+    scratchpad: 'voice', home: 'voice',
 
     transform: 'transform', prompt: 'transform', prompts: 'transform', ai: 'transform',
     muse: 'transform', gemini: 'transform', llm: 'transform', polish: 'transform',
@@ -39,7 +38,7 @@
     settings: 'settings', system: 'settings', monitor: 'settings', log: 'settings',
   };
 
-  let currentTab = 'dictation';
+  let currentTab = 'voice';
   let cleanupCurrent = null;
   let lastStatus = null;
   let navSeq = 0;
@@ -91,7 +90,7 @@
   }
 
   async function go(tab) {
-    const key = ALIASES[String(tab || '').toLowerCase()] || 'dictation';
+    const key = ALIASES[String(tab || '').toLowerCase()] || 'voice';
     if (!window.MitiPages || typeof window.MitiPages[key] !== 'function') return;
     const seq = ++navSeq;
     currentTab = key;
@@ -317,10 +316,6 @@
 
   // ---------- Đồng bộ trạng thái / sự kiện backend ----------
 
-  on('history:needsUpdate', () => {
-    if (currentTab === 'dictation') void go('dictation');
-  });
-
   on('dictionary:needsUpdate', () => {
     if (currentTab === 'dictionary') void go('dictionary');
   });
@@ -367,7 +362,7 @@
   });
 
   initTheme();
-  void go('dictation');
+  void go('voice');
   void refreshStatus();
   setInterval(() => { void refreshStatus(); }, 3000);
 })();

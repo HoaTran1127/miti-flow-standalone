@@ -70,14 +70,14 @@ foreach($table in @('s','w')){
   $dest=if($table -eq 's'){'prompt'}else{'Microsoft'}
   $e=New-Object TypingDictEngine
   Check "$table no immediate event" (-not $e.AfterLetter($word,(Ctx $word 1000),$snap).Event)
-  Check "$table no event 299ms" (-not (ShowTick $e (Ctx $word 1299) $snap).Event)
-  Check "$table early Space passes" ($e.OnKey(32,(Ctx $word 1299),$snap).Kind -eq 'Pass')
+  Check "$table no event 179ms" (-not (ShowTick $e (Ctx $word 1179) $snap).Event)
+  Check "$table early Space passes" ($e.OnKey(32,(Ctx $word 1179),$snap).Kind -eq 'Pass')
   $e=New-Object TypingDictEngine;$null=$e.AfterLetter($word,(Ctx $word 1000),$snap)
-  $r=(ShowTick $e (Ctx $word 1300) $snap);Check "$table event at 300ms" ($r.Event -like '*suggest*')
+  $r=(ShowTick $e (Ctx $word 1180) $snap);Check "$table event at 180ms" ($r.Event -like '*suggest*')
   Check "$table event once" (-not (ShowTick $e (Ctx $word 1400) $snap).Event)
-  $r=$e.OnKey(32,(Ctx $word 5299),$snap)
+  $r=$e.OnKey(32,(Ctx $word 5179),$snap)
   Check "$table deadline from display" ($r.After -ceq ($dest+' '))
-  $u=$e.OnKey(8,(Ctx '' 8298),$snap)
+  $u=$e.OnKey(8,(Ctx '' 8178),$snap)
   Check "$table undo restores suffix and table" ($u.Before -ceq ($dest+' ') -and $u.After -ceq ($word+' ') -and $u.Event.Contains('"t":"'+$table+'"'))
   $e=New-Object TypingDictEngine;$null=$e.AfterLetter($word,(Ctx $word 1000),$snap);$null=(ShowTick $e (Ctx $word 1300) $snap)
   Check "$table expires after 4000ms" ($e.OnKey(32,(Ctx $word 5301),$snap).Kind -eq 'Pass')
@@ -85,8 +85,8 @@ foreach($table in @('s','w')){
   Check "$table Tab native" ($e.OnKey(9,(Ctx $word 1400),$snap).Kind -eq 'Pass')
   $e=New-Object TypingDictEngine;$null=$e.AfterLetter($word,(Ctx $word 1000),$snap)
   $null=$e.OnKey(84,(Ctx $word 1200),$snap);$null=$e.AfterLetter($word,(Ctx $word 1200),$snap)
-  Check "$table reset debounce" (-not (ShowTick $e (Ctx $word 1499) $snap).Event)
-  Check "$table reset fires 300ms later" ((ShowTick $e (Ctx $word 1500) $snap).Event -like '*suggest*')
+  Check "$table reset debounce" (-not (ShowTick $e (Ctx $word 1379) $snap).Event)
+  Check "$table reset fires 180ms later" ((ShowTick $e (Ctx $word 1380) $snap).Event -like '*suggest*')
   $e=New-Object TypingDictEngine;$null=$e.AfterLetter($word,(Ctx $word 1000),$snap);$e.OnFocus()
   Check "$table focus cancels timer" (-not (ShowTick $e (Ctx $word 1300) $snap).Event)
 }
@@ -149,6 +149,26 @@ Check 'batch diagnostic environment gate and no input' ($diag.Contains('MITI_ENA
 $ctx=$hook.Substring($hook.IndexOf('static DictCtx DictContext'),$hook.IndexOf('static void SendDictEvent')-$hook.IndexOf('static DictCtx DictContext'))
 Check 'context uses cached IDE flag' ($ctx.Contains('target.ide') -and $ctx -notmatch 'ExeOf|ClassName')
 Check 'Enter replay no Shift' ($hook.Substring(0,$hook.IndexOf('static DictCtx')) -notmatch 'wVk\s*=\s*(0x10|0xA0|0xA1|16|160|161)\b')
+$learnSnap=[TypingDictSnap]::Parse("v`t20`t1`nlearn`nw`tBananas`nw`tApple`n")
+Check 'long unique prefix at three' ([TypingDictText]::FindPrefixTarget($learnSnap,'ban') -ge 0)
+Check 'one more letter at four' ([TypingDictText]::FindPrefixTarget($learnSnap,'appl') -ge 0)
+foreach($mode in @('good','private','ide','focus','busy','password','expired','unrelated','valid','deleteAll','undo')){
+  $e=New-Object TypingDictEngine
+  $ss=if($mode -eq 'private'){$snap}else{$learnSnap}
+  $ctx=Ctx 'bạnn' 1000
+  if($mode -eq 'valid'){$ctx.Word='bàn'}
+  $ctx.Password=$mode -eq 'password';$ctx.Ide=$mode -eq 'ide';$ctx.Busy=$mode -eq 'busy'
+  $null=$e.OnKey(8,$ctx,$ss)
+  if($mode -eq 'focus'){$e.OnFocus()}
+  if($mode -eq 'deleteAll'){$null=$e.OnKey(8,(Ctx 'b' 1100),$ss)}
+  if($mode -eq 'undo'){$null=$e.OnKey(27,(Ctx 'bạn' 1100),$ss)}
+  $end=Ctx 'bạn' 1300
+  if($mode -eq 'expired'){$end.Now=6000}
+  if($mode -eq 'unrelated'){$end.Word='chào'}
+  $ev=$e.OnKey(32,$end,$ss).Event
+  if($mode -eq 'good'){$o=$ev|ConvertFrom-Json; Check 'manual correction' ($o.event -eq 'typing-dict-edit' -and $o.from -eq 'bạnn' -and $o.to -eq 'bạn')}
+  else{Check "manual edit ignored $mode" (-not $ev)}
+}
 # Worker real stdin protocol; diagnostics only, no typinglocalvi command or input operation.
 function Smoke($lab){
   $psi=New-Object Diagnostics.ProcessStartInfo;$psi.FileName='powershell.exe';$psi.Arguments='-NoProfile -ExecutionPolicy Bypass -File "'+(Resolve-Path (Join-Path $PSScriptRoot '../../src/workers/pin_worker.ps1')).Path+'"'
@@ -173,5 +193,24 @@ function Smoke($lab){
   } finally {$writer.WriteLine('{"cmd":"bye"}');$writer.Dispose();Check "worker exited lab=$lab" ($p.WaitForExit(10000));if(-not $p.HasExited){$p.Kill()};$p.Dispose()}
 }
 Smoke $true;Smoke $false
+
+# [MANUAL-PAIR] Cap thu cong "flơ -> Flow" (tu "+ Them cum tu" => a<TAB>flơ<TAB>Flow): go f-l-o-w
+# thi Telex ra "flơ", bam Space phai doi thanh "Flow " ngay (local, khong mang), Backspace hoan tac.
+$manualSnap=[TypingDictSnap]::Parse("v`t21`t1`na`tflơ`tFlow`n")
+Check 'manual pair parsed into auto' ($manualSnap.Auto.Count -eq 1 -and $manualSnap.AutoTo[0] -ceq 'Flow')
+$e=New-Object TypingDictEngine;$t=New-Object LocalTelex
+foreach($ch in 'flow'.ToCharArray()){$null=$e.OnKey([int][char]::ToUpperInvariant($ch),(Ctx $t.Word),$manualSnap);$e.OnLetterRaw($ch);$null=$t.Push($ch);$null=$e.AfterLetter($t.Word,(Ctx $t.Word),$manualSnap)}
+Check 'telex f-l-o-w -> flơ' ($t.Word -ceq 'flơ')
+$r=$e.OnKey(32,(Ctx $t.Word),$manualSnap)
+Check 'Space flơ -> Flow ' ($r.Kind -eq 'Replace' -and $r.After -ceq 'Flow ' -and $r.Event -like '*applied*')
+$u=$e.OnKey(8,(Ctx '' 1200),$manualSnap)
+Check 'Backspace Flow -> flơ ' ($u.Kind -eq 'Replace' -and $u.After -ceq 'flơ ')
+$e=New-Object TypingDictEngine
+$r=$e.OnKey(32,(Ctx 'flơ'),$manualSnap)
+Check 'Space (no prior letter event) still applies pair' ($r.Kind -eq 'Replace' -and $r.After -ceq 'Flow ')
+$noPair=[TypingDictSnap]::Parse("v`t22`t1`n")
+$e=New-Object TypingDictEngine
+Check 'same word without pair stays as typed' ($e.OnKey(32,(Ctx 'flơ'),$noPair).Kind -eq 'Pass')
+
 Write-Output "typing-dict $pass PASS $fail FAIL seed=$seed"
 if($fail){exit 1}

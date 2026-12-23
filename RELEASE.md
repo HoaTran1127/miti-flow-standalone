@@ -1,47 +1,36 @@
-# MiTi Flow Standalone — Release v1.0.0
+# MiTi Flow Standalone
 
-> Nghiệm thu: 2026-12-05. Build toàn bộ bằng `npm run dist:win`, không chạy `icacls` tay.
-> Mọi SHA1 dưới đây đã được đọc lại từ artifact thật trên máy (`Get-FileHash -Algorithm SHA1`).
+Đây là bản chính thức duy nhất trên máy, cập nhật ngày 19/12/2026. Chạy bằng lối tắt MiTi Flow hoặc `dist/win-unpacked/MiTi Flow.exe`. Đây là bản chạy trực tiếp. Bộ cài 1.0.0 trước đây không chứa các bản sửa mới.
 
-## 1. Artifact phát hành
+## Thành phần đã giữ lại
 
-| Artifact | SHA1 | Kích thước |
-|---|---|---|
-| `dist\win-unpacked\MiTi Flow.exe` | `0cb54d28c7c920aabba36dc1ef37a07d9801e868` | 239.246.336 bytes |
-| `dist\win-unpacked\resources\app.asar` | `ac645e6125485787f032ada9a21bfa977a338eed` | — |
-| `dist\MiTi Flow Setup 1.0.0.exe` | `e288880be68e6499264321de40e37a544433ef1e` | 113.971.191 bytes |
+- Bộ gõ có tự học theo từng từ, gợi ý sau 180 ms và hoàn tác. Xem số liệu phiên ở trang Từ điển.
+- Muse được ưu tiên. Khi Muse đang khởi động, chương trình chờ tối đa 3,5 giây trước khi dùng Gemini nếu đủ điều kiện.
+- Thư viện Noise nằm ở `%LOCALAPPDATA%\MiTiFlow\noise-runtime\packages`. Worker cũng hỗ trợ thư viện kèm gói trong `resources\workers\noise-runtime\packages`.
+- Hai model tùy chọn gipformer68m và zipformer30m nằm ở `%LOCALAPPDATA%\MiTiFlow\asr-models`. Zipformer 30M chỉ dùng cá nhân theo giấy phép ghi trong danh mục. Không đóng gói model này để phân phối.
+- Giữ nguyên nhà cung cấp, engine nhận giọng, phím tắt và thư mục dữ liệu `%APPDATA%\MiTi Flow`. Sao lưu riêng dữ liệu người dùng khi chuyển máy.
 
-Metadata `.exe` (VersionInfo): ProductName/FileDescription/OriginalFilename/InternalName = `MiTi Flow`,
-CompanyName = `MiTi Flow`, FileVersion/ProductVersion = `1.0.0`, LegalCopyright = `Copyright (c) 2026 MiTi Flow`.
+## Kiểm tra
 
-Mã nguồn tương ứng (SHA1): `pin_worker.ps1` `686f66e4…`, `muse-noise-bridge.js` `d13675ec…`,
-`backend.js` `fb47e171…`, `recorder.js` `6d472ef8…`, `after-pack.js` `288ff2cc…`.
+- `node --test tests/privacy.test.js tests/clean-room.test.js tests/muse-fast-path.test.js`
+- `node --test "tests/unit/*.test.js"`
+- `python -B tests/unit/noise-worker.test.py`
+- Chạy các kiểm thử PowerShell trong `tests/unit` cho typing-dict và manual-segment. Bản này xét trọn đoạn ở con trỏ với trần 1.800 ký tự, tối đa 240 ký tự ngữ cảnh.
+- Kiểm tra `http://127.0.0.1:18620/healthz`, `/muse/acc/status` và đường dẫn tiến trình. Không dùng bài kiểm thử mở ứng dụng thật trong khi người dùng đang làm việc.
 
-## 2. Cổng test đã PASS
+## WorkBuddy AI và thoát ứng dụng ngày 23/12/2026
 
-| Cổng | Kết quả |
-|---|---|
-| `node --test tests/clean-room.test.js` | 3/3 PASS, 0 hit thương hiệu cũ (nguồn + `resources\` + `app.asar` giải nén) |
-| `node --test "tests/*.test.js"` | 34/34 PASS |
-| `tests/safety-pin.test.ps1` | 14/14 PASS — `WH_KEYBOARD_LL` không chạm `inputGate`, `RunLocalKey` không UIA đồng bộ, ping max < 50 ms |
-| `tests/unit/mic-hotkey.test.ps1` | 55/55 PASS (chuột đơn + tổ hợp 17+5, Push-to-Talk + rảnh tay) |
-| `tests/unit/muse-noise-bridge.test.js` | 8/8 PASS |
-| `node tests/package-smoke.js` (`.exe` thật) | PASS — `/healthz` 200, tray 10 mục, workers packaged, ACL ALL APPLICATION PACKAGES, Riêng tư 0 outbound |
-| `node tests/integration-wiring.js` (`MITI_WIRING_TARGET=packaged`) | PASS — 6 tab Hub 0 console error, Muse `http_401` với cookie giả, Riêng tư 0 outbound |
-| `node tools/probe-icon.js` | 23/23 PASS (16/32/48/64/128/256) |
+- Mở WorkBuddy từ **WorkBuddy AI - MiTi Telex** trên Desktop cá nhân. Lối tắt dùng `%LOCALAPPDATA%\MiTiFlow\WorkBuddy\WorkBuddyTelex.exe`, biên dịch x64 dạng Windows Application từ `src/workers/WorkBuddyTelex.cs`. Khi WorkBuddy đang chạy, cần thoát hẳn trước khi đổi lối tắt.
+- Trình mở đọc phiên bản đang hoạt động từ `activation.record` trong thư mục cài đặt. Nếu định dạng đổi hoặc WorkBuddy đang khôi phục, trình mở chuyển về launcher của hãng. Khi đó cần kiểm tra lại tham số trợ năng.
+- Nếu UI Automation chỉ báo cửa sổ, tài liệu hoặc khung, worker kiểm tra vai trò và trạng thái ô nhập qua MSAA. Trạng thái `workbuddy-telex` chỉ bật Telex cục bộ. Đường này không đọc giá trị ô nhập, không bật sửa AI hay dán qua clipboard.
+- Khi thoát, worker yêu cầu các vòng lặp giao diện dừng trên luồng sở hữu, gỡ hook và đợi dọn dẹp trước khi PowerShell kết thúc.
+- Kiểm tra bằng Windows PowerShell với `tests/unit/workbuddy-telex.test.ps1`, `tests/unit/worker-shutdown.test.ps1` và `tests/safety-pin.test.ps1`. Bài kiểm thử thoát dùng hook giả.
 
-## 3. Bất biến đã giữ
+## SHA-256 của bản chạy ngày 19/12/2026
 
-- **Riêng tư** (`accMode === 'private'`) và ô mật khẩu (`clippw`): 0 byte ra Muse/Gemini/Groq (wiring + smoke + privacy tests).
-- **Thoát sạch**: `--quit-app` exit 0, cổng 18620 đóng, 0 orphan, `miti.sqlite` không `-wal`/`-shm`, `integrity_check ok`.
-- **`WH_KEYBOARD_LL`** không lock `inputGate`, không gọi UIA đồng bộ trong `RunLocalKey`.
-- Không sửa/xoá gì trong `src\` bản cũ hay `%APPDATA%`/`%LOCALAPPDATA%`; harness chạy với user-data tạm.
-
-## 4. Mã hoá dữ liệu (Groq / Gemini / Muse)
-
-- **Groq**: một cửa `groqFetch` mang `User-Agent` Chrome + `Accept: application/json`; 429 → cooldown ≥ 60 s,
-  401/403 → cooldown khóa, thiếu khóa/Riêng tư → rơi về `whisper-small` máy.
-- **Gemini**: `API_KEY_INVALID` map thành `gemini-key` (không phải `http-400` thô).
-- **Muse Noise**: VM ngủ (`vm-not-running`/`not-assigned`) → `NOISE_PRE`, không mở web DOM, đánh thức nền gap 30 s;
-  `pre`/`rejected` → web trần 12 s.
-- **Hub**: footer `#light-gemini-note` phản ánh khóa thật; `ai:museCheck` không gọi `/api/user|me|account`.
+```text
+911A7B3D44F9D6557511B74A5207B0B14A9C08175891B80F7248F708C0948A0B  MiTi Flow.exe
+3274023BB722CE05E77B9B3FDC02A0D1D0BBE0D841FAE142C21767A7123028A2  app.asar
+F88668752211F9116EA20B02B4724831E1C61C7D3EEE2205E6C5EEA24946A135  muse-noise-worker.py
+56725C0AA079E4C6F39387CF9C7ED7594AD78216FD70F29E1AB2B3901B27FCEE  pin_worker.ps1
+```

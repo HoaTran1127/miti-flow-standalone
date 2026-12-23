@@ -146,6 +146,53 @@ namespace MitPin
             foreach (var vk in vks) if ((GetAsyncKeyState(vk) & 0x8000) != 0) return true;
             return false;
         }
+        // [FIX-NO-STUCK-SELECTION] Nha modifier o muc OS truoc khi gui Ctrl+V / go chu. App co the con
+        // "tuong" Shift dang giu (keyup bi hook khac nuot) lam paste chen sai hoac vung chon bi mo rong.
+        static void ReleaseModifiers()
+        {
+            ushort[] vks = { 0x10, 0xA0, 0xA1, 0x11, 0xA2, 0xA3, 0x12, 0xA4, 0xA5 };
+            var ups = new List<INPUT>(vks.Length);
+            foreach (ushort vk in vks)
+            {
+                if ((GetAsyncKeyState(vk) & 0x8000) == 0) continue;
+                var input = new INPUT { type = INPUT_KEYBOARD };
+                input.u.ki = new KEYBDINPUT { wVk = vk, wScan = (ushort)MapVirtualKey(vk, 0), dwFlags = KEYEVENTF_KEYUP, dwExtraInfo = LocalTypingMarker };
+                ups.Add(input);
+            }
+            if (ups.Count > 0) SendInput((uint)ups.Count, ups.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+        }
+        // [FIX-NO-STUCK-SELECTION] Thu gon vung chon ve mot caret tai offset (0 neu khong biet).
+        // Neu bo vung xanh con tro lai, phim go ke tiep cua nguoi dung se xoa mat ca doan.
+        static void CollapseCaret(TextPattern t, int offset)
+        {
+            try
+            {
+                var doc = t.DocumentRange;
+                var caret = doc.Clone();
+                caret.MoveEndpointByRange(TextPatternRangeEndpoint.End, caret, TextPatternRangeEndpoint.Start);
+                if (offset > 0)
+                {
+                    int limit = Math.Min(offset, 200000);
+                    int endMoved = caret.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, limit);
+                    int startMoved = caret.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, limit);
+                    if (endMoved != limit || startMoved != limit)
+                        caret.MoveEndpointByRange(TextPatternRangeEndpoint.Start, caret, TextPatternRangeEndpoint.End);
+                }
+                caret.Select();
+            }
+            catch { }
+        }
+        // Tra vung chon CU (thuong la caret truoc khi chon doan) khi mot duong chon-vung that bai.
+        static void UnstickSelection(TextPattern t, TextPatternRange[] original, int caretOffset)
+        {
+            ReleaseModifiers();
+            try
+            {
+                if (original != null && original.Length == 1 && original[0] != null) { original[0].Select(); return; }
+            }
+            catch { }
+            CollapseCaret(t, caretOffset);
+        }
         // UIA het gio (ung dung dich treo) -> coi nhu o mat khau: khong go vao o chua kiem duoc.
         static bool IsPasswordCls(IntPtr h) { bool late; bool pw = IsPasswordCls(h, out late); return pw || late; }
         // timedOut = phan UIA het gio; khi do ket qua chi tu lop Win32.
@@ -947,6 +994,7 @@ namespace MitPin
             }
         }
         static ClipHost clipHost;
+        static System.Threading.Thread clipThread;
         static bool clipFailed;
         static readonly object clipGate = new object();
         static ClipHost ClipStart()
@@ -961,10 +1009,19 @@ namespace MitPin
                     try { host = new ClipHost(); if (!host.Create()) host = null; } catch { host = null; }
                     made = host;
                     ready.Set();
-                    if (host != null) { try { System.Windows.Forms.Application.Run(); } catch { } }
+                    if (host != null)
+                    {
+                        try { System.Windows.Forms.Application.Run(); } catch { }
+                        finally
+                        {
+                            try { host.Watch(false); } catch { }
+                            try { host.DestroyHandle(); } catch { }
+                        }
+                    }
                 });
                 thread.IsBackground = true;
                 thread.SetApartmentState(System.Threading.ApartmentState.STA);
+                clipThread = thread;
                 thread.Start();
                 if (!ready.WaitOne(1500) || made == null) { clipFailed = true; return null; }
                 clipHost = made;
@@ -1005,6 +1062,8 @@ namespace MitPin
                     dwFlags = i < 2 ? 0u : KEYEVENTF_KEYUP, dwExtraInfo = LocalTypingMarker };
             }
             System.Threading.Interlocked.Increment(ref localReset);
+            // [FIX-PASTE-MODS] Nha Shift/Ctrl/Alt con ket truoc khi bam Ctrl+V.
+            ReleaseModifiers();
             long sendTick = Stopwatch.GetTimestamp();
             uint sent = SendInput(4, keys, Marshal.SizeOf(typeof(INPUT)));
             if (sent == 0) { ClipRestore(host, job); return "skipped:send"; }
@@ -1019,7 +1078,10 @@ namespace MitPin
             if (got)
             {
                 insertMs = (job.renderTick - start) * 1000 / freq;
-                long due = Math.Max(sendTick + freq / 10, job.renderTick + freq / 50);
+                // [FIX-CLIP-RESTORE] Tra clipboard cu SOM NHAT 180 ms sau Ctrl+V (truoc day 100/20 ms):
+                // Chromium/Electron doc clipboard theo kieu delayed rendering o thread khac, tra qua som
+                // lam chu dan ra rong hoac nua chung.
+                long due = Math.Max(sendTick + freq * 180 / 1000, job.renderTick + freq * 80 / 1000);
                 long waitMs = (due - Stopwatch.GetTimestamp()) * 1000 / freq;
                 if (waitMs > 0) System.Threading.Thread.Sleep((int)Math.Min(waitMs, 200));
                 clip = ClipRestore(host, job);
@@ -1548,7 +1610,11 @@ namespace MitPin
         {
             if (!DesktopOk() || ModsDown()) return false;
             var st = StateRaw(a.top, a.focus, a.nativePid == 0 ? a.rid : null);
-            return (bool)st["fg"] && (bool)st["focusOk"] && (a.nativePid != 0 || RidOf(Focused()) == a.rid);
+            if (!(bool)st["fg"]) return false;
+            // Electron/Chromium co the doi focus HWND con giua Chrome_WidgetWin_1 va Chrome_RenderWidgetHostHWND
+            // trong khi van o dung element UIA (RidOf(Focused()) == a.rid).
+            if (a.nativePid == 0) return RidOf(Focused()) == a.rid;
+            return (bool)st["focusOk"];
         }
         static bool ReviewWrite(ReviewAnchor a, string matchedSpan, string text, string expected, string beforeVal, bool auto, bool skipValue, out string stage)
         {
@@ -1585,6 +1651,9 @@ namespace MitPin
             }
             if (range == null) { stage = "findtext"; return false; }
             // Select only the matched target span, never the complete rich-text document.
+            // [FIX-NO-STUCK-SELECTION] Giu caret/vung chon cu de tra lai khi khong ghi duoc.
+            var originalSel = SelOf(t);
+            int originalCaret = CaretOffset(t);
             range.Select();
             // Chromium updates the selection asynchronously; accept a single selection with the same
             // endpoints or exactly the span text, polling briefly.
@@ -1599,12 +1668,17 @@ namespace MitPin
                 if (selOk || selClock.ElapsedMilliseconds >= 300) break;
                 System.Threading.Thread.Sleep(25);
             }
-            if (!selOk) { stage = "select"; return false; }
+            if (!selOk) { UnstickSelection(t, originalSel, originalCaret); stage = "select"; return false; }
             var st = StateRaw(a.top, a.focus, a.rid);
             if (!DesktopOk() || !(bool)st["fg"] ||
                 (bool)st["isPassword"] || (bool)st["elevated"] || ModsDown() ||
-                RidOf(Focused()) != a.rid || ReviewNorm(ReviewValue(a.el)) != ReviewNorm(beforeVal)) { stage = "state"; return false; }
-            if (!SendUnicode(text)) { stage = "sendinput"; return false; }
+                RidOf(Focused()) != a.rid || ReviewNorm(ReviewValue(a.el)) != ReviewNorm(beforeVal))
+            {
+                UnstickSelection(t, originalSel, originalCaret);
+                stage = "state";
+                return false;
+            }
+            if (!SendUnicode(text)) { UnstickSelection(t, originalSel, originalCaret); stage = "sendinput"; return false; }
             stage = "sendinput-ok"; return true;
         }
         static bool SendUnicode(string text)
@@ -1656,6 +1730,11 @@ namespace MitPin
                 if (string.IsNullOrEmpty(rid) || RidOf(el) != rid) return r;
                 string value = ReviewValue(el);
                 int at = value == null || string.IsNullOrEmpty(text) ? -1 : value.IndexOf(text, StringComparison.Ordinal);
+                int matchedLen = text != null ? text.Length : 0;
+                if (at < 0 && !string.IsNullOrEmpty(value) && !string.IsNullOrEmpty(text)) {
+                    int fa, fl;
+                    if (FindDraftSpan(value, text, out fa, out fl)) { at = fa; matchedLen = fl; }
+                }
                 // SendInput completion precedes Chromium's final input event. Wait for this
                 // exact draft in the same still-focused element, without sending more input.
                 var captureClock = System.Diagnostics.Stopwatch.StartNew();
@@ -1665,12 +1744,17 @@ namespace MitPin
                     if (!(bool)currentState["fg"] || !(bool)currentState["focusOk"] || RidOf(Focused()) != rid) return r;
                     value = ReviewValue(el);
                     at = value == null ? -1 : value.IndexOf(text, StringComparison.Ordinal);
+                    if (at < 0 && !string.IsNullOrEmpty(value)) {
+                        int fa, fl;
+                        if (FindDraftSpan(value, text, out fa, out fl)) { at = fa; matchedLen = fl; }
+                    }
                 }
                 if (at < 0) { r["reason"] = "draft-not-observed"; return r; }
-                if (value.IndexOf(text, at + 1, StringComparison.Ordinal) >= 0) { r["reason"] = "ambiguous-draft"; return r; }
+                string capturedDraft = value.Substring(at, matchedLen);
+                if (value.IndexOf(capturedDraft, at + 1, StringComparison.Ordinal) >= 0) { r["reason"] = "ambiguous-draft"; return r; }
                 if (reviews.Count >= 5) return r;
-                reviews[key] = new ReviewAnchor { el = el, rid = rid, value = value, draft = text, top = top, focus = focus, at = DateTime.UtcNow, pos = at };
-                lastEdit = new ReviewAnchor { el = el, rid = rid, value = value, draft = text, top = top, focus = focus, at = DateTime.UtcNow };
+                reviews[key] = new ReviewAnchor { el = el, rid = rid, value = value, draft = capturedDraft, top = top, focus = focus, at = DateTime.UtcNow, pos = at };
+                lastEdit = new ReviewAnchor { el = el, rid = rid, value = value, draft = capturedDraft, top = top, focus = focus, at = DateTime.UtcNow };
                 r["ok"] = true; r["reason"] = "captured"; return r;
             }
             // [DICT-SHIMMER] Sau khi bản nháp dictation đã vào ô và Muse/Gemini còn đang sửa:
@@ -1702,9 +1786,65 @@ namespace MitPin
             ReviewAnchor a;
             bool auto = cmd == "reviewreplaceauto";
             if ((cmd != "reviewreplace" && !auto) || !reviews.TryGetValue(key, out a)) { r["stage"] = "no-anchor"; return r; }
-            // Auto replace (Muse arrived) only when the anchored field is still focused; otherwise keep
-            // the anchor so the manual button can still use it.
-            if (auto && !AnchorFocused(a)) { r["reason"] = "not-focused"; r["stage"] = "auto-skip"; return r; }
+            // [FIX-BG-REPLACE] Khi auto ma nguoi dung da roi o: thu thay ngam khong cuop focus truoc
+            // (Win32 EM_REPLACESEL hoac UIA ValuePattern.SetValue). Neu o la Chromium/Electron khong nhan
+            // SetValue khi mat focus thi giu nguyen anchor va tra "not-focused" de tu thay ngay khi quay lai.
+            if (auto && !AnchorFocused(a)) {
+                var bgClock = System.Diagnostics.Stopwatch.StartNew();
+                if (!IsWindow(new IntPtr(a.top)) || !IsWindow(new IntPtr(a.focus)) || (a.nativePid == 0 && RidOf(a.el) != a.rid)) {
+                    reviews.Remove(key); r["reason"] = "field-changed"; r["stage"] = "bg-window-gone"; return r;
+                }
+                uint bgPid; GetWindowThreadProcessId(new IntPtr(a.top), out bgPid);
+                if (IsElevated(bgPid)) { r["reason"] = "not-focused"; r["stage"] = "bg-elevated"; return r; }
+                string bgCur = a.nativePid == 0 ? ReviewValue(a.el) : ReviewNativeValue(a);
+                int bgPos, bgLen;
+                if (bgCur == null || !FindDraftNear(a, bgCur, out bgPos, out bgLen, true, true)) {
+                    if (bgCur != null && FindDraftNear(a, bgCur, out bgPos, out bgLen, true)) {
+                        r["reason"] = "draft-edited"; r["stage"] = "bg-edited"; return r;
+                    }
+                    r["reason"] = "not-focused"; r["stage"] = "bg-unreadable"; return r;
+                }
+                string bgExpected = bgCur.Substring(0, bgPos) + text + bgCur.Substring(bgPos + bgLen);
+                if (a.nativePid != 0) {
+                    IntPtr edit = new IntPtr(a.focus);
+                    int cs0, ce0; SendMessage(edit, EM_GETSEL, out cs0, out ce0);
+                    int oldCaret = cs0 == ce0 ? ce0 : -1;
+                    SendMessage(edit, EM_SETSEL, new IntPtr(bgPos), new IntPtr(bgPos + bgLen));
+                    int ss, se; SendMessage(edit, EM_GETSEL, out ss, out se);
+                    if (ss == bgPos && se == bgPos + bgLen && ReviewNativeValue(a) == bgCur) {
+                        var res = ReplaceRaw(a.focus, text);
+                        if ((bool)res["ok"] && ReviewNativeValue(a) == bgExpected) {
+                            reviews.Remove(key);
+                            if (lastEdit != null && lastEdit.rid == a.rid) { lastEdit.draft = text; lastEdit.value = bgExpected; lastEdit.at = DateTime.UtcNow; }
+                            int na = ShiftCaret(oldCaret, bgPos, bgLen, text.Length);
+                            if (na >= 0) SendMessage(edit, EM_SETSEL, new IntPtr(na), new IntPtr(na));
+                            r["ok"] = true; r["reason"] = "replaced"; r["stage"] = "ok:bg-native"; r["ms"] = bgClock.ElapsedMilliseconds;
+                            return r;
+                        }
+                    }
+                    r["reason"] = "not-focused"; r["stage"] = "bg-native-skip"; r["ms"] = bgClock.ElapsedMilliseconds; return r;
+                }
+                object bgPat;
+                if (a.el.TryGetCurrentPattern(ValuePattern.Pattern, out bgPat)) {
+                    var vp = (ValuePattern)bgPat;
+                    if (!vp.Current.IsReadOnly && ReviewNorm(vp.Current.Value) == ReviewNorm(bgCur) && SetValueSafe(vp, bgExpected)) {
+                        string wantBg = ReviewNorm(bgExpected);
+                        var ackBg = System.Diagnostics.Stopwatch.StartNew();
+                        bool okBg = ReviewNorm(ReviewValue(a.el)) == wantBg;
+                        while (!okBg && ackBg.ElapsedMilliseconds < 600) {
+                            System.Threading.Thread.Sleep(25);
+                            okBg = RidOf(a.el) == a.rid && ReviewNorm(ReviewValue(a.el)) == wantBg;
+                        }
+                        if (okBg) {
+                            reviews.Remove(key);
+                            if (lastEdit != null && lastEdit.rid == a.rid) { lastEdit.draft = text; lastEdit.value = bgExpected; lastEdit.at = DateTime.UtcNow; }
+                            r["ok"] = true; r["reason"] = "replaced"; r["stage"] = "ok:bg-value"; r["ms"] = bgClock.ElapsedMilliseconds;
+                            return r;
+                        }
+                    }
+                }
+                r["reason"] = "not-focused"; r["stage"] = "bg-needs-focus"; r["ms"] = bgClock.ElapsedMilliseconds; return r;
+            }
             if (auto) {
                 // Never select text while the user is mid-keystroke; keep the anchor for the button.
                 if (!WaitTypingIdle(ProofreadIdleMs, 600)) { r["reason"] = "user-typing"; r["stage"] = "auto-skip-typing"; return r; }
@@ -1751,6 +1891,13 @@ namespace MitPin
                     SendMessage(edit, EM_SETSEL, new IntPtr(nativeAfter), new IntPtr(nativeAfter));
                     r["caret"] = "restored";
                 }
+                if ((bool)r["ok"]) {
+                    RECT fr;
+                    var fb = GetWindowRect(new IntPtr(a.focus), out fr)
+                        ? new System.Windows.Rect(fr.left, fr.top, Math.Max(1, fr.right - fr.left), Math.Max(1, fr.bottom - fr.top))
+                        : System.Windows.Rect.Empty;
+                    ShimmerFlash(a.top, a.focus, null, fb, expected, pos, text);
+                }
                 r["ms"] = clock.ElapsedMilliseconds;
                 return r;
             }
@@ -1786,7 +1933,20 @@ namespace MitPin
                     confirmed = ReviewNorm(ReviewValue(a.el)) == want;
                     if (!confirmed && RidOf(a.el) == a.rid && ReviewNorm(ReviewValue(a.el)) == ReviewNorm(current)) {
                         string stage2;
-                        if (!ReviewWrite(a, matchedSpan, text, expected, current, auto, true, out stage2)) {
+                        bool wrote2 = ReviewWrite(a, matchedSpan, text, expected, current, auto, true, out stage2);
+                        if (!wrote2 && stage2 != "sendinput" && stage2 != "value-changed" && caretText != null &&
+                            GetForegroundWindow().ToInt64() == a.top && RidOf(Focused()) == a.rid && !ModsDown()) {
+                            // [FIX-REVIEW-FALLBACK] ValuePattern + TextPattern deu khong ghi duoc tren Chromium/Antigravity:
+                            // dung Ctrl+A + FastPaste(expected) (giu nguyen phan truoc & phan go them).
+                            bool fbProven, fbDelayed;
+                            long liveFocus = FocusOf(new IntPtr(a.top)).ToInt64();
+                            var fbTarget = new InlineTarget { top = a.top, focus = liveFocus != 0 ? liveFocus : a.focus, rid = a.rid };
+                            if (FallbackSelectAllPaste(fbTarget, caretText, current, expected, out fbProven, out fbDelayed)) {
+                                wrote2 = true;
+                                stage2 = fbProven ? "fallback-paste" : "fallback-delayed";
+                            }
+                        }
+                        if (!wrote2) {
                             r["reason"] = stage2 == "sendinput" ? "write-unconfirmed" : stage2 == "value-changed" ? "field-changed" : "write-not-applied";
                             r["stage"] = "value+" + stage2; r["ms"] = clock.ElapsedMilliseconds; return r;
                         }
@@ -1806,6 +1966,12 @@ namespace MitPin
                 r["ok"] = confirmed;
                 r["reason"] = confirmed ? "replaced" : ReviewNorm(ReviewValue(a.el)) == ReviewNorm(current) ? "write-not-applied" : "write-unconfirmed";
                 r["stage"] = confirmed ? "ok:" + stage : "ack-timeout:" + stage;
+                // [AI-SHIMMER] Da thay bang ban AI: mot nhip sang ~400 ms tren dung doan vua doi.
+                if (confirmed) {
+                    var box = UiaCall(() => { try { return a.el.Current.BoundingRectangle; } catch { return System.Windows.Rect.Empty; } },
+                        100, System.Windows.Rect.Empty, "shimmerflashbox");
+                    ShimmerFlash(a.top, a.focus, a.rid, box, expected, pos, text);
+                }
             } catch (Exception e) {
                 r["ok"] = false; r["reason"] = "write-unconfirmed"; r["stage"] = "exception:" + e.GetType().Name;
             }
@@ -2323,7 +2489,7 @@ namespace MitPin
         // >>> TYPING_DICT_CORE
         public sealed class TypingDictSnap
         {
-            public readonly int Version; public readonly bool On;
+            public readonly int Version; public readonly bool On; public bool Learn {get;private set;}
             public readonly Dictionary<string,int> Auto, Suggest;
             public readonly string[] AutoTo, SuggestTo, Words, WordsLower;
             public readonly int[] WordsOrder;
@@ -2358,7 +2524,7 @@ namespace MitPin
                     }
                     if(p.Length==2&&p[0]=="w"&&Safe(p[1],false)&&w.Count<600&&wk.Add(p[1]))w.Add(p[1]);
                 }
-                return new TypingDictSnap(v,h[2]=="1",a,s,w);
+                return new TypingDictSnap(v,h[2]=="1",a,s,w){Learn=h[2]=="1"&&lines.Length>1&&lines[1]=="learn"};
             }
         }
         public static class TypingDictText
@@ -2406,9 +2572,10 @@ namespace MitPin
             }
             public static int FindPrefixTarget(TypingDictSnap s,string word)
             {
-                if(word.Length<3||(word.Length<4&&!IsInvalidVietnameseSyllable(word)))return -1;string prefix=word.ToLowerInvariant();
+                if(word.Length<3)return -1;string prefix=word.ToLowerInvariant();
                 int n=Array.BinarySearch(s.WordsLower,prefix,StringComparer.Ordinal);if(n<0)n=~n;
-                if(n>=s.WordsLower.Length||!s.WordsLower[n].StartsWith(prefix,StringComparison.Ordinal)||s.WordsLower[n].Length<word.Length+2)return -1;
+                if(n>=s.WordsLower.Length||!s.WordsLower[n].StartsWith(prefix,StringComparison.Ordinal)||s.WordsLower[n].Length<word.Length+(word.Length>=4?1:2))return -1;
+                if(word.Length==3 && !IsInvalidVietnameseSyllable(word) && s.WordsLower[n].Length<7)return -1;
                 if(n+1<s.WordsLower.Length&&s.WordsLower[n+1].StartsWith(prefix,StringComparison.Ordinal))return -1;
                 return s.WordsOrder[n];
             }
@@ -2428,6 +2595,31 @@ namespace MitPin
             sealed class Fix{public string From,To,Table;public char Boundary;public int Index,Version,Until;}
             Pending pending;Fix lastFix;string raw="";bool known=true,rawBypass;int version=-1;
             int resetSequence,seenReset,nextToken;
+            // Only a short, contiguous edit inside one word. No surrounding text or key history.
+            string editFrom;
+            int editUntil;
+            const int SuggestDelay=180;
+            static bool Learnable(string word) {
+                if(string.IsNullOrEmpty(word)||word.Length<3||word.Length>12)return false;
+                foreach(char ch in word)if(!char.IsLetter(ch))return false;
+                return true;
+            }
+            static bool NearEdit(string a,string b) {
+                if(a==b||Math.Abs(a.Length-b.Length)>1||a[0]!=b[0])return false;
+                int i=0;
+                while(i<a.Length&&i<b.Length&&a[i]==b[i])i++;
+                if(a.Length!=b.Length)
+                    return a.Length>b.Length?a.Substring(i+1)==b.Substring(i):a.Substring(i)==b.Substring(i+1);
+                return a.Substring(i+1)==b.Substring(i+1) ||
+                    (i+1<a.Length&&a[i]==b[i+1]&&a[i+1]==b[i]&&a.Substring(i+2)==b.Substring(i+2));
+            }
+            DictAction FinishEdit(string from,string word,TypingDictSnap s) {
+                if(from==null||!Learnable(word))return Pass();
+                string to=word.ToLowerInvariant();
+                if(!NearEdit(from,to)||TypingDictText.IsInvalidVietnameseSyllable(to))return Pass();
+                return new DictAction{Kind=DictKind.Pass,Event="{\"event\":\"typing-dict-edit\",\"v\":"+s.Version+
+                    ",\"from\":\""+from+"\",\"to\":\""+to+"\"}"};
+            }
             sealed class ShownStamp{public string Token;public int Now;}
             ShownStamp shown;
             // The stdin thread only publishes an immutable acknowledgement; hook/timer owns pending.
@@ -2438,7 +2630,7 @@ namespace MitPin
             public bool HasLastFix{get{return lastFix!=null;}}
             static bool Expired(int now,int until){return unchecked(now-until)>0;}
             void CheckReset(){int n=System.Threading.Volatile.Read(ref resetSequence);if(n!=seenReset){Reset();seenReset=n;}}
-            void Reset(){pending=null;lastFix=null;raw="";known=false;rawBypass=false;}
+            void Reset(){editFrom=null;pending=null;lastFix=null;raw="";known=false;rawBypass=false;}
             // Focus events can arrive on a different thread; invalidate without touching hook-owned state.
             public void OnPointer(){System.Threading.Interlocked.Increment(ref resetSequence);}
             public void OnFocus(){System.Threading.Interlocked.Increment(ref resetSequence);}
@@ -2452,7 +2644,8 @@ namespace MitPin
             static DictAction Replace(string from,string to,string ev,bool enter){return new DictAction{Kind=DictKind.Replace,Before=from,After=to,Event=ev,ResetTelex=true,ReplayEnter=enter};}
             void Expire(DictCtx c,TypingDictSnap s)
             {
-                CheckReset();if(version!=s.Version){pending=null;version=s.Version;}
+                CheckReset();if(version!=s.Version){pending=null;editFrom=null;version=s.Version;}
+                if(!s.Learn||!c.InScope||c.Ide||c.Busy||c.Password||c.CtrlAlt||Expired(c.Now,editUntil))editFrom=null;
                 var ack=System.Threading.Interlocked.Exchange(ref shown,null);
                 if(ack!=null&&pending!=null&&pending.Requested&&ack.Token==pending.Token.ToString(System.Globalization.CultureInfo.InvariantCulture)){
                     pending.Visible=true;pending.Until=unchecked(ack.Now+4000);
@@ -2466,34 +2659,41 @@ namespace MitPin
                 CheckReset();
                 if(!s.On||!c.InScope||c.Busy||c.Password){if(c.Busy)skippedBusy++;if(c.Password)skippedPw++;Reset();return Pass();}
                 if(c.CtrlAlt){Reset();return Pass();}Expire(c,s);
+                if(vk==8 && lastFix==null && known && s.Learn && !c.Ide && !rawBypass) {
+                    if(string.IsNullOrEmpty(c.Word)||c.Word.Length<=1)editFrom=null;
+                    else if(editFrom==null&&Learnable(c.Word)&&TypingDictText.IsInvalidVietnameseSyllable(c.Word)){
+                        editFrom=c.Word.ToLowerInvariant();editUntil=unchecked(c.Now+4500);
+                    }
+                }
                 if(vk==9){Reset();return Pass();} // Tab belongs to the target app.
                 if(vk==39&&pending!=null&&pending.Table=="r"){
-                    var p=pending;pending=null;raw="";lastFix=null;rawBypass=true;rawRescues++;
+                    var p=pending;editFrom=null;pending=null;raw="";lastFix=null;rawBypass=true;rawRescues++;
                     return Replace(c.Word,p.Target,null,false);
                 }
                 if(vk==32&&pending!=null&&pending.Visible&&pending.Table!="r"){
-                    var p=pending;pending=null;raw="";
+                    var p=pending;editFrom=null;pending=null;raw="";
                     string to=p.Table=="s"?TypingDictText.MatchCase(c.Word,p.Target):p.Target;
                     lastFix=new Fix{From=c.Word,To=to,Boundary=' ',Table=p.Table,Index=p.Index,Version=p.Version,Until=unchecked(c.Now+3000)};
                     accepts++;return Replace(c.Word,to+" ",Ev("accept",p.Version,p.Table,p.Index,null),false);
                 }
                 if(vk==8){pending=null;if(lastFix!=null){var f=lastFix;lastFix=null;raw="";undos++;return Replace(f.To+f.Boundary,f.From+f.Boundary,Ev("undo",f.Version,f.Table,f.Index,null),false);}
                     if(raw.Length>0)raw=raw.Substring(0,raw.Length-1);return Pass();}
-                if(vk==27){var p=pending;pending=null;lastFix=null;if(p!=null&&p.Visible&&p.Table!="r"){dismissed++;return new DictAction{Kind=DictKind.Pass,Event=Ev("dismiss",p.Version,p.Table,p.Index,null)};}return Pass();}
+                if(vk==27){editFrom=null;var p=pending;pending=null;lastFix=null;if(p!=null&&p.Visible&&p.Table!="r"){dismissed++;return new DictAction{Kind=DictKind.Pass,Event=Ev("dismiss",p.Version,p.Table,p.Index,null)};}return Pass();}
                 if(vk>=33&&vk<=40){Reset();return Pass();}
                 char boundary=TypingDictText.BoundaryChar(vk,c.Shift);
                 if(vk==13||boundary!='\0'){
                     pending=null;lastFix=null;bool bypass=rawBypass,wasKnown=known;string rawWord=raw;rawBypass=false;raw="";known=true;
-                    string word=c.Word??"";int i;
+                    string word=c.Word??"",original=editFrom;editFrom=null;int i;
                     if(!bypass&&wasKnown&&word.Length>=2&&(s.Auto.TryGetValue(word,out i)||s.Auto.TryGetValue(rawWord,out i))){
                         string to=TypingDictText.MatchCase(word,s.AutoTo[i]);if(to!=word){applied++;
                             if(vk==13){enterFixes++;return Replace(word,to,Ev("applied",s.Version,"a",i,"enter"),true);}
                             lastFix=new Fix{From=word,To=to,Boundary=boundary,Table="a",Index=i,Version=s.Version,Until=unchecked(c.Now+3000)};
                             return Replace(word,to+boundary,Ev("applied",s.Version,"a",i,"b"),false);
                         }
-                    }return Pass();
+                    }
+                    return wasKnown&&!bypass&&vk==32?FinishEdit(original,word,s):Pass();
                 }
-                if(vk==16||vk==160||vk==161){if(pending!=null&&!pending.Visible)pending.ReadyAt=unchecked(c.Now+300);return Pass();}
+                if(vk==16||vk==160||vk==161){if(pending!=null&&!pending.Visible)pending.ReadyAt=unchecked(c.Now+SuggestDelay);return Pass();}
                 if(vk>=65&&vk<=90){pending=null;lastFix=null;return Pass();}Reset();return Pass();
             }
             public DictAction AfterLetter(string word,DictCtx c,TypingDictSnap s)
@@ -2506,7 +2706,7 @@ namespace MitPin
                     if(c.Ide){ideRawSkips++;pending=null;return Pass();}table="r";target=raw;i=-1;
                 }
                 if(table==null){pending=null;return Pass();}
-                pending=new Pending{Table=table,Target=target,Word=word,Index=i,Version=s.Version,ReadyAt=unchecked(c.Now+300),Until=unchecked(c.Now+2000),Token=unchecked(++nextToken)};
+                pending=new Pending{Table=table,Target=target,Word=word,Index=i,Version=s.Version,ReadyAt=unchecked(c.Now+SuggestDelay),Until=unchecked(c.Now+2000),Token=unchecked(++nextToken)};
                 return Pass();
             }
             // Called only by the hook thread's message-loop timer; no gate, waits or UIA.
@@ -2531,7 +2731,8 @@ namespace MitPin
             public string rid;
             public long keyAt;
             public bool java; // [JB-PROOF] JetBrains Swing window: no UIA text, clipboard path only
-            public bool ide;
+            public bool ide, msaaOnly;
+            public int clickStamp;
         }
         sealed class ManualGesture
         {
@@ -2547,6 +2748,7 @@ namespace MitPin
         static readonly int[] DoubleSpaceKeys = { -32 };
         static readonly int[] CopilotKeys = { -134 };
         static int doubleSpaceMs = 650;
+        static int spaceAfterWordVk;
         static long spaceReleasedAt;
         static bool spaceHeld, spaceRepeated;
         static int lastNonSpaceVk;
@@ -2595,11 +2797,16 @@ namespace MitPin
                 // [JB-PROOF] In JetBrains (code editor) the first space must follow a word, not indentation.
                 if (spaceReleasedAt != 0 && same && now - spaceReleasedAt <= tapWindow && (!target.java || spaceAfterWord))
                 {
+                    // [TYPING-TRIGGER] Nguon kich hoat + phim dung truoc Space (32 = chi khoang trang, khac
+                    // 32 = sau mot chu). Chi ma phim, khong chu cua o.
+                    int afterWord = spaceAfterWordVk;
                     ResetSpaceTap();
+                    SendTabEvent("typing-proofread", 0, "double-space", "word-" + afterWord);
                     manualKeyDown = new ManualGesture { scope = target, code = 32, bindings = bindings };
                     return true;
                 }
                 spaceAfterWord = WordKey(lastNonSpaceVk);
+                spaceAfterWordVk = lastNonSpaceVk;
                 lastNonSpaceVk = 32;
                 spaceHeld = true;
                 spaceTapScope = target;
@@ -2749,6 +2956,53 @@ namespace MitPin
                     return list.ToArray();
                 }
             }
+            // [FIX-MOUSE-A] VK nut chuot tu message WH_MOUSE_LL (0 = khong phai giua/4/5).
+            // [FIX-MOUSE-B] 0x207/0x208 = WM_MBUTTON (giua) -> 0x04. 0x204/0x205 = WM_RBUTTON (chuot phai),
+            // KHONG phai nut giua -> 0. 0x20B/0x20C = XBUTTON, cao word cua mouseData: 1 -> 0x05, 2 -> 0x06.
+            public static int MouseButtonVk(int msg, uint mouseData)
+            {
+                if (msg == 0x207 || msg == 0x208) return 0x04;
+                if (msg == 0x20B || msg == 0x20C)
+                {
+                    uint x = (mouseData >> 16) & 0xFFFF;
+                    return x == 1 ? 0x05 : x == 2 ? 0x06 : 0;
+                }
+                return 0;
+            }
+            // [FIX-MOUSE-A] Luot down cua nut chuot nay CO kich hoat binding khong (cung phep khop voi Feed,
+            // nhung chi doc trang thai, khong doi held/active). Dung de nuot dung click da gan lam mic.
+            public bool MousePressMatches(int vk, Func<int, bool> isDown)
+            {
+                lock (gate)
+                {
+                    if (bindings == null || bindings.Length == 0 || vk < 0x04 || vk > 0x06) return false;
+                    foreach (var b in bindings)
+                    {
+                        bool hit = false, allDown = true;
+                        foreach (int k in b)
+                        {
+                            if (VkMatches(k, vk)) hit = true;
+                            if (!IsBindingKeyDown(k, vk, true, isDown)) { allDown = false; break; }
+                        }
+                        if (!hit || !allDown) continue;
+                        if (HasExtraModifier(b, vk, true, isDown)) continue;
+                        return true;
+                    }
+                    return false;
+                }
+            }
+            // [FIX-MOUSE-A] Nut chuot dang la phim cua luot giu hien tai (de nuot luon luot UP tuong ung,
+            // ke ca khi modifier da nha truoc - khong de click lot vao app giua chung).
+            public bool MouseBoundActive(int vk)
+            {
+                lock (gate)
+                {
+                    if (bindings == null || bindings.Length == 0 || active == null) return false;
+                    foreach (int k in active)
+                        if (VkMatches(k, vk)) return true;
+                    return false;
+                }
+            }
         }
         static readonly MicHotkeyWatcher micWatcher = new MicHotkeyWatcher();
         static volatile bool micWatchOn;
@@ -2759,12 +3013,24 @@ namespace MitPin
         // chut (vd "5" = Mouse 4) se khong bao gio kich hoat neu chi dua vao hook ban phim.
         // Chi doc trang thai nut, khong lock inputGate, khong goi UIA.
         static readonly int[] micMousePrev = new int[3];
+        // [FIX-MOUSE-A] Da nuot luot DOWN cua slot nay thi phai nuot tiep luot UP (ghep cap, khong ket nut).
+        static readonly bool[] micMouseSwallowed = new bool[3];
+        // [FIX-MOUSE-HOOK] Trang thai nut chuot do WH_MOUSE_LL truc tiep theo doi (GetAsyncKeyState khong thay
+        // nut da bi hook nuot bang return 1).
+        static readonly bool[] micMouseHookDown = new bool[3];
+        static bool IsMicKeyDown(int v)
+        {
+            if (v >= 0x04 && v <= 0x06) return micMouseHookDown[v - 0x04] || (GetAsyncKeyState(v) & 0x8000) != 0;
+            return (GetAsyncKeyState(v) & 0x8000) != 0;
+        }
         static void MicMousePoll()
         {
             var vks = micWatchOn ? micWatcher.MouseWatchVks() : null;
             for (int slot = 0; slot < 3; slot++)
             {
                 int vk = 0x04 + slot;
+                // Nut dang duoc WH_MOUSE_LL nuot va tu dong feed: khong de GetAsyncKeyState (tra 0) nha nham.
+                if (micMouseSwallowed[slot]) continue;
                 bool down = (GetAsyncKeyState(vk) & 0x8000) != 0;
                 bool watched = vks != null && Array.IndexOf(vks, vk) >= 0;
                 if (!watched)
@@ -2776,7 +3042,7 @@ namespace MitPin
                 bool was = micMousePrev[slot] != 0;
                 if (down == was) continue;
                 micMousePrev[slot] = down ? 1 : 0;
-                string mev = micWatcher.Feed(vk, down, !down, false, v => (GetAsyncKeyState(v) & 0x8000) != 0);
+                string mev = micWatcher.Feed(vk, down, !down, false, IsMicKeyDown);
                 if (mev != null) SendMicEvent(mev);
             }
         }
@@ -2793,6 +3059,10 @@ namespace MitPin
             }
             bool configured = micWatcher.Configure(key, mode);
             micWatchOn = configured && micWatcher.Enabled;
+            // [FIX-MOUSE-A] Doi binding thi xoa trang thai nuot click cu (khong ket nut chuot).
+            micMouseSwallowed[0] = micMouseSwallowed[1] = micMouseSwallowed[2] = false;
+            micMouseHookDown[0] = micMouseHookDown[1] = micMouseHookDown[2] = false;
+            micMousePrev[0] = micMousePrev[1] = micMousePrev[2] = 0;
             // [FIX-MOUSE] Bao ro cac VK chut dang duoc poll de tang main (va test) xac nhan rang buoc
             // chuot da xuong toi worker that su, khong chi nam trong file cai dat.
             int[] mouseVks = micWatcher.MouseWatchVks();
@@ -2884,8 +3154,9 @@ namespace MitPin
                     {
                         previous.sequence = System.Threading.Interlocked.Increment(ref manualKeySequence);
                         System.Threading.Volatile.Write(ref pendingManualKey, previous);
-                        SendTabEvent("typing-proofread", previous.sequence);
+                        SendTabEvent("typing-proofread", previous.sequence, "copilot", "ok");
                     }
+                    else SendTabEvent("typing-proofread", 0, "copilot", "focus-lost");
                 }
                 return true;
             }
@@ -2938,7 +3209,9 @@ namespace MitPin
             if ((!localTypingEnabled && System.Threading.Volatile.Read(ref manualKeys) == null) || window == IntPtr.Zero) return;
             IntPtr foreground = GetForegroundWindow();
             if (window != foreground && !IsChild(foreground, window)) return;
-            if (focusEventWindow == window && focusEventObject == obj && focusEventChild == child) return;
+            var currentScope = System.Threading.Volatile.Read(ref localTypingTarget);
+            if (focusEventWindow == window && focusEventObject == obj && focusEventChild == child &&
+                (currentScope == null || !currentScope.msaaOnly)) return;
             typingDict.OnFocus();
             System.Threading.Volatile.Write(ref clipPwFocus, IntPtr.Zero);
             focusEventWindow = window;
@@ -2957,6 +3230,52 @@ namespace MitPin
         static IntPtr OnLocalPointer(int code, IntPtr message, IntPtr data)
         {
             int msg = message.ToInt32();
+            // [FIX-MOUSE-A] Hai luat moi, dung TRUOC moi xu ly khac:
+            //  1) Su kien chuot INJECTED (LLMHF_INJECTED, bit 0): do chinh MiTi bom ra (ChatClick cua Radial)
+            //     hoac nguon khac -> di thang, khong duoc coi la chuot that (truoc day bi xu ly lai: reset Telex,
+            //     manual-key, radial-pointer), tranh vong lap va nhay con tro.
+            //  2) Nut chuot da gan lam phim mic (0x04 giua / 0x05 Back / 0x06 Forward): nuot dung luot DOWN/UP
+            //     cua no (tra ve 1) de click khong lot vao app (cuon giua, Back/Forward = "chuot nhay"), mic van
+            //     duoc kich hoat boi vong poll 15 ms; khong bom chuot, khong doi vi tri con tro.
+            if (code >= 0 && (msg == 0x201 || msg == 0x202 || msg == 0x204 || msg == 0x205 || msg == 0x207 || msg == 0x208 || msg == 0x20B || msg == 0x20C))
+            {
+                var hk = (MouseHookData)Marshal.PtrToStructure(data, typeof(MouseHookData));
+                if ((hk.flags & 1) != 0) return CallNextHookEx(IntPtr.Zero, code, message, data);
+                if (micWatchOn)
+                {
+                    int mvk = MicHotkeyWatcher.MouseButtonVk(msg, hk.mouseData);
+                    if (mvk >= 0x04 && mvk <= 0x06)
+                    {
+                        int slot = mvk - 0x04;
+                        bool downMsg = msg == 0x207 || msg == 0x20B;
+                        bool upMsg = msg == 0x208 || msg == 0x20C;
+                        if (downMsg)
+                        {
+                            micMouseHookDown[slot] = true;
+                            if (micWatcher.MousePressMatches(mvk, IsMicKeyDown))
+                            {
+                                micMouseSwallowed[slot] = true;
+                                micMousePrev[slot] = 1;
+                                string mev = micWatcher.Feed(mvk, true, false, false, IsMicKeyDown);
+                                if (mev != null) SendMicEvent(mev);
+                                return new IntPtr(1);
+                            }
+                        }
+                        if (upMsg)
+                        {
+                            micMouseHookDown[slot] = false;
+                            if (micMouseSwallowed[slot] || micWatcher.MouseBoundActive(mvk))
+                            {
+                                micMouseSwallowed[slot] = false;
+                                micMousePrev[slot] = 0;
+                                string mev = micWatcher.Feed(mvk, false, true, false, IsMicKeyDown);
+                                if (mev != null) SendMicEvent(mev);
+                                return new IntPtr(1);
+                            }
+                        }
+                    }
+                }
+            }
             if (code >= 0 && (msg == 0x201 || msg == 0x204 || msg == 0x207) && RadialArmed())
             {
                 // [P5-RADIAL] Nhan chuot that khi menu dang hien: bao backend (khong nuot click).
@@ -2972,22 +3291,59 @@ namespace MitPin
             }
             if (code >= 0 && (msg == 0x207 || msg == 0x208 || msg == 0x20B || msg == 0x20C))
             {
-                int button = 4098;
-                if (msg == 0x20B || msg == 0x20C)
-                {
-                    var pointer = (MouseHookData)Marshal.PtrToStructure(data, typeof(MouseHookData));
-                    button = 4098 + (int)(pointer.mouseData >> 16);
-                }
-                if (HandleManualKey(button, msg == 0x207 || msg == 0x20B, msg == 0x208 || msg == 0x20C))
+                // [FIX-MOUSE-B] Gui dung VK (0x04/0x05/0x06) xuong binding cua Space×2/Copilot, khong dung
+                // ma gia 4098 nua — recorder va backend luu thang 4/5/6.
+                var pointer = (MouseHookData)Marshal.PtrToStructure(data, typeof(MouseHookData));
+                int button = MicHotkeyWatcher.MouseButtonVk(msg, pointer.mouseData);
+                if (button >= 0x04 && button <= 0x06 &&
+                    HandleManualKey(button, msg == 0x207 || msg == 0x20B, msg == 0x208 || msg == 0x20C))
                     return new IntPtr(1);
             }
             if (code >= 0 && localTypingEnabled && (msg == 0x201 || msg == 0x204 || msg == 0x207 || msg == 0x20B))
                 System.Threading.Interlocked.Increment(ref localReset);
             return CallNextHookEx(IntPtr.Zero, code, message, data);
         }
+        // WorkBuddy exposes the focused Chromium editor via MSAA even when UIA
+        // reports only its host window. Never request accValue or selection.
+        [DllImport("oleacc.dll")]
+        static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint id, ref Guid iid,
+            [MarshalAs(UnmanagedType.Interface)] out object result);
+        static object MsaaProperty(object item, string name, params object[] args)
+        {
+            return item.GetType().InvokeMember(name, System.Reflection.BindingFlags.GetProperty, null, item, args);
+        }
+        static bool WorkBuddyFieldOk(int role, int state, string name, string help)
+        {
+            const int focused = 4, focusable = 0x100000;
+            const int blocked = 1 | 0x40 | 0x8000 | 0x10000 | 0x20000000; // unavailable, readonly, invisible, offscreen, protected
+            return role == 42 && (state & (focused | focusable | blocked)) == (focused | focusable)
+                && !UnsafeFieldText(name, help);
+        }
+        static IntPtr WorkBuddyEditor(IntPtr top, uint pid)
+        {
+            Guid iid = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71");
+            IntPtr child = GetWindow(top, 5); // GW_CHILD
+            for (int i = 0; i < 32 && child != IntPtr.Zero; i++, child = GetWindow(child, 2))
+            {
+                uint owner;
+                GetWindowThreadProcessId(child, out owner);
+                if (owner != pid || !IsWindowVisible(child) || ClassName(child) != "Chrome_RenderWidgetHostHWND") continue;
+                object root;
+                if (AccessibleObjectFromWindow(child, 0xfffffffc, ref iid, out root) != 0 || root == null) continue;
+                object field = MsaaProperty(root, "accFocus");
+                if (field == null || !Marshal.IsComObject(field)) continue;
+                int role = (int)MsaaProperty(field, "accRole", 0);
+                int state = (int)MsaaProperty(field, "accState", 0);
+                if (!WorkBuddyFieldOk(role, state, null, null)) continue;
+                string name = (string)MsaaProperty(field, "accName", 0);
+                string help = (string)MsaaProperty(field, "accHelp", 0);
+                if (WorkBuddyFieldOk(role, state, name, help)) return child;
+            }
+            return IntPtr.Zero;
+        }
         static bool PlainLocalScope(LocalTypingTarget target)
         {
-            return target != null && ForegroundLanguage() == 0x0409 &&
+            return target != null && (!target.msaaOnly || target.clickStamp == System.Threading.Volatile.Read(ref localClickSeq)) && ForegroundLanguage() == 0x0409 &&
                 GetForegroundWindow() == target.top && FocusOf(target.top) == target.focus;
         }
         // [TELEX-SCOPE] Ly do lan dung o Telex gan nhat (chan doan; khong chua ten app/tieu de/noi dung).
@@ -3084,7 +3440,7 @@ namespace MitPin
             IntPtr foreground = GetForegroundWindow(), focus = FocusOf(foreground);
             var old0 = System.Threading.Volatile.Read(ref localTypingTarget);
             int clickSeq0 = System.Threading.Volatile.Read(ref localClickSeq);
-            if (SkipScopeRemeasure(local, old0 != null && old0.top == foreground && old0.focus == focus, localScopeWhy,
+            if (SkipScopeRemeasure(local, old0 != null && !old0.msaaOnly && old0.top == foreground && old0.focus == focus, localScopeWhy,
                 clickSeq0, System.Threading.Volatile.Read(ref lastScopeClickSeq),
                 unchecked(Environment.TickCount - System.Threading.Volatile.Read(ref lastScopeAtTick))))
                 return;
@@ -3107,6 +3463,20 @@ namespace MitPin
                     bool readable = false;
                     string w;
                     if (UnsafeTypingField(el, exe)) { fieldWhy = "unsafe"; return null; }
+                    // WorkBuddy's host can report no UIA focus. Require independent
+                    // MSAA field focus and the same foreground HWND before accepting.
+                    if (local && string.Equals(exe, "WorkBuddyAI-app.exe", StringComparison.OrdinalIgnoreCase)
+                        && el.Current.ProcessId == pid && (el.Current.ControlType == ControlType.Window
+                            || el.Current.ControlType == ControlType.Document || el.Current.ControlType == ControlType.Pane)
+                        && el.Current.IsEnabled && !el.Current.IsOffscreen && ClassName(foreground) == "Chrome_WidgetWin_1")
+                    {
+                        fieldWhy = "workbuddy-no-editor";
+                        IntPtr host = WorkBuddyEditor(foreground, pid);
+                        if (host == IntPtr.Zero || foreground != GetForegroundWindow() || FocusOf(foreground) != focus ||
+                            clickSeq0 != System.Threading.Volatile.Read(ref localClickSeq)) return null;
+                        return new LocalTypingTarget { top = foreground, focus = focus, rid = "msaa:" + host,
+                            msaaOnly = true, clickStamp = clickSeq0 };
+                    }
                     if (!el.Current.HasKeyboardFocus) { fieldWhy = "no-focus"; return null; }
                     if (!el.Current.IsEnabled) { fieldWhy = "disabled"; return null; }
                     if (el.Current.IsOffscreen) { fieldWhy = "offscreen"; return null; }
@@ -3116,7 +3486,7 @@ namespace MitPin
                     if (string.IsNullOrEmpty(rid)) { fieldWhy = "no-rid"; return null; }
                     return new LocalTypingTarget { top = foreground, focus = focus, rid = rid, java = !readable, ide = IdeContextRule(exe, ClassName(foreground), ClassName(focus), el.Current.ClassName) };
                 }, UiaCmdMs, (LocalTypingTarget)null, "scope");
-                why = next != null ? "ok" : fieldWhy;
+                why = next == null ? fieldWhy : next.msaaOnly ? "workbuddy-telex" : "ok";
             }
             else if (pwSure) why = "password";
             bool inconclusive = uiaMiss != miss0;
@@ -3130,7 +3500,7 @@ namespace MitPin
             var old = System.Threading.Volatile.Read(ref localTypingTarget);
             // [TELEX-SCOPE] UIA het gio/bi bo qua khong ket luan duoc gi: giu o da kiem (OnLocalFocus luon xoa
             // o cu khi doi focus, nen o cu con day = chua doi focus ke tu lan kiem truoc).
-            if (next == null && KeepScopeOnUiaMiss(local, old != null && old.top == foreground && old.focus == focus,
+            if (next == null && KeepScopeOnUiaMiss(local, old != null && !old.msaaOnly && old.top == foreground && old.focus == focus,
                 inconclusive, pwSure, elevated))
             {
                 localScopeWhy = "kept-uia";
@@ -3139,9 +3509,9 @@ namespace MitPin
             localScopeWhy = local ? why : "en";
             // [JB-TELEX] JetBrains windows get Telex; [JB-PROOF] Space×2/Copilot there use the clipboard path.
             System.Threading.Volatile.Write(ref manualKeyScope, System.Threading.Volatile.Read(ref manualKeys) != null &&
-                next != null && !string.Equals(exe, "MiTi Flow.exe", StringComparison.OrdinalIgnoreCase) ? next : null);
+                next != null && !next.msaaOnly && !string.Equals(exe, "MiTi Flow.exe", StringComparison.OrdinalIgnoreCase) ? next : null);
             if (!local) next = null;
-            if (old != null && next != null && old.top == next.top && old.focus == next.focus && old.rid == next.rid) return;
+            if (old != null && next != null && old.top == next.top && old.focus == next.focus && old.rid == next.rid && old.clickStamp == next.clickStamp) return;
             System.Threading.Interlocked.Increment(ref localReset);
             System.Threading.Volatile.Write(ref localTypingTarget, next);
         }
@@ -3461,7 +3831,7 @@ namespace MitPin
         }
         static DictCtx DictContext(LocalTypingTarget target,bool inScope)
         {
-            return new DictCtx{InScope=inScope,Busy=InputBusy(),Password=target!=null&&target.focus==System.Threading.Volatile.Read(ref clipPwFocus),
+            return new DictCtx{InScope=inScope && (target == null || !target.msaaOnly),Busy=InputBusy(),Password=target!=null&&target.focus==System.Threading.Volatile.Read(ref clipPwFocus),
                 Ide=target!=null&&target.ide,Shift=(GetAsyncKeyState(0x10)&0x8000)!=0,Word=localTelex.Word,Now=Environment.TickCount};
         }
         static void SendDictEvent(string ev)
@@ -3528,7 +3898,7 @@ namespace MitPin
             }
             var dictSnap = System.Threading.Volatile.Read(ref typingDictSnap);
             dictEnterExtended = (key.flags & 1) != 0;
-            if (DictRun(typingDict.OnKey((int)key.vk, DictContext(target,true), dictSnap))) {
+            if (!target.msaaOnly && DictRun(typingDict.OnKey((int)key.vk, DictContext(target,true), dictSnap))) {
                 if(key.vk==32||key.vk==39)dictAcceptHeld=(int)key.vk;
                 if(key.vk==32){ResetSpaceTap();spaceAfterWord=false;lastNonSpaceVk=0;}
                 if(key.vk==13)dictEnterUpSwallow=true;return true;
@@ -3538,17 +3908,21 @@ namespace MitPin
             if (key.vk < 65 || key.vk > 90) { localTelex.Reset(); retroGate.OnOtherKey(key.vk, Environment.TickCount); return false; }
             bool upper = ((GetAsyncKeyState(0x10) & 0x8000) != 0) ^ ((GetKeyState(0x14) & 1) != 0);
             char typed = (char)(key.vk + (upper ? 0 : 32));
-            if (typingDict.RawBypass) { localTelex.Reset(); return false; }
-            typingDict.OnLetterRaw(typed);
+            if (!target.msaaOnly && typingDict.RawBypass) { localTelex.Reset(); return false; }
+            if (!target.msaaOnly) typingDict.OnLetterRaw(typed);
             // Phim den ngay sau khi mo co (< 40 ms) co the toi truoc khi app kip doi con tro: khong doc.
-            if (retroGate.Take(typed, localTelexRetro, localTelex.Word.Length == 0, target.java, Environment.TickCount))
+            if (!target.msaaOnly && retroGate.Take(typed, localTelexRetro, localTelex.Word.Length == 0, target.java, Environment.TickCount))
             {
                 int handled = RetroApply(target, typed);
                 if (handled == 1) return true;
                 if (handled == 0) return false;
             }
             string before = localTelex.Word, after = localTelex.Push(typed);
-            if (after == before + typed) { DictRun(typingDict.AfterLetter(after, DictContext(target,true), dictSnap)); return false; }
+            if (after == before + typed)
+            {
+                if (!target.msaaOnly) DictRun(typingDict.AfterLetter(after, DictContext(target,true), dictSnap));
+                return false;
+            }
             if (seenLocalReset != System.Threading.Volatile.Read(ref localReset) ||
                 !PlainLocalScope(System.Threading.Volatile.Read(ref localTypingTarget)))
             {
@@ -3559,7 +3933,7 @@ namespace MitPin
             if (batch.Length == 0) return true;
             uint sent = SendInput((uint)batch.Length, batch, Marshal.SizeOf(typeof(INPUT)));
             if (sent != batch.Length) { localTelex.Reset(); typingDict.OnReset(); }
-            else DictRun(typingDict.AfterLetter(after, DictContext(target,true), dictSnap));
+            else if (!target.msaaOnly) DictRun(typingDict.AfterLetter(after, DictContext(target,true), dictSnap));
             return sent != 0;
         }
 
@@ -3598,8 +3972,16 @@ namespace MitPin
 
         static void SendTabEvent(string name, long revision)
         {
+            SendTabEvent(name, revision, null, null);
+        }
+
+        // [TYPING-TRIGGER] Ban mo rong: kem nguon kich hoat + ly do (khong ten app/noi dung o) de backend
+        // ghi `typing manual trigger ...` moi lan bam phim, ke ca luc scope chua kip do (uia-timeout).
+        static void SendTabEvent(string name, long revision, string shortcut, string reason)
+        {
+            string extra = shortcut == null ? "" : ",\"shortcut\":\"" + shortcut + "\",\"reason\":\"" + (reason ?? "") + "\"";
             System.Threading.ThreadPool.QueueUserWorkItem(_ => {
-                try { EmitLine("{\"event\":\"" + name + "\",\"revision\":" + revision + "}"); }
+                try { EmitLine("{\"event\":\"" + name + "\",\"revision\":" + revision + extra + "}"); }
                 catch (System.IO.IOException) { }
                 catch (ObjectDisposedException) { }
             });
@@ -3718,9 +4100,34 @@ namespace MitPin
             return CallNextHookEx(IntPtr.Zero, code, message, data);
         }
 
+        // End each message pump on its own STA before PowerShell unloads the
+        // managed callbacks. Keep the clipboard host alive until input drains.
+        static volatile bool workerStopping;
+        public static bool ShutdownWorker(int budgetMs)
+        {
+            var clock = Stopwatch.StartNew();
+            Func<int> remaining = () => Math.Max(0, budgetMs - (int)clock.ElapsedMilliseconds);
+            workerStopping = true;
+            var hooks = tabThread;
+            var shimmer = shimmerThread;
+            if (shimmer != null && shimmerReady.WaitOne(Math.Min(200, remaining())))
+            {
+                try { shimmerForm.BeginInvoke((Action)System.Windows.Forms.Application.ExitThread); } catch { }
+            }
+            bool stopped = hooks == null || hooks.Join(Math.Min(500, remaining()));
+            bool drained = InputDrain(remaining());
+            var host = clipHost;
+            if (drained && host != null)
+            {
+                try { host.Run(System.Windows.Forms.Application.ExitThread, Math.Min(200, remaining())); } catch { }
+                if (clipThread != null) stopped &= clipThread.Join(remaining());
+            }
+            if (shimmer != null) stopped &= shimmer.Join(remaining());
+            return stopped && drained;
+        }
         static void StartTabHook()
         {
-            if (tabThread != null) return;
+            if (workerStopping || tabThread != null) return;
             tabThread = new System.Threading.Thread(() => {
                 var hook = SetWindowsHookEx(13, TabHook, GetModuleHandle(null), 0);
                 tabHookInstalled = hook != IntPtr.Zero;
@@ -3740,16 +4147,21 @@ namespace MitPin
                 dictTimer.Start();
                 // [FIX-MOUSE] Nhip 15 ms de khong tre khi giu/tha nut chut lam PTT.
                 var mouseTimer = new System.Windows.Forms.Timer { Interval = 15 };
-                mouseTimer.Tick += (sender, args) => { try { MicMousePoll(); } catch { } };
+                mouseTimer.Tick += (sender, args) => {
+                    if (workerStopping) { System.Windows.Forms.Application.ExitThread(); return; }
+                    try { MicMousePoll(); } catch { }
+                };
                 mouseTimer.Start();
-                try { System.Windows.Forms.Application.Run(); }
+                try { if (!workerStopping) System.Windows.Forms.Application.Run(); }
                 finally
                 {
-                    mouseTimer.Stop(); mouseTimer.Dispose();
-                    dictTimer.Stop();dictTimer.Dispose();
+                    localHooksReady = false;
+                    tabHookInstalled = false;
                     if (focus != IntPtr.Zero) UnhookWinEvent(focus);
                     if (pointer != IntPtr.Zero) UnhookWindowsHookEx(pointer);
                     UnhookWindowsHookEx(hook);
+                    mouseTimer.Stop(); mouseTimer.Dispose();
+                    dictTimer.Stop();dictTimer.Dispose();
                 }
             });
             tabThread.IsBackground = true;
@@ -4043,7 +4455,7 @@ namespace MitPin
         // <= 2 sentences (<= 240 chars) of read-only context; never a whole long field. Pure string helpers:
         // manual-segment.test.ps1 compiles this block (with SegTrim/SegmentPlan/FindDraftSpan) on its own.
         class ManualBaseline { public long top, focus; public string rid, ctx; public int end; public DateTime at; }
-        const int ManualSegmentMax = 600, ManualContextMax = 240, ManualBaseCtxLen = 16, ManualFieldLimit = 200000;
+        const int ManualSegmentMax = 1800, ManualContextMax = 240, ManualBaseCtxLen = 16, ManualFieldLimit = 200000;
         const int ManualBaselineMinutes = 30, ManualCaretMs = 300;
         static bool MsBreak(char c) { return c == '\r' || c == '\n' || c == '\u2028' || c == '\u2029'; }
         static bool MsSpace(char c) { return c == ' ' || c == '\t' || c == '\u00a0' || c == '\u200b' || c == '\ufeff' || MsBreak(c); }
@@ -4146,12 +4558,21 @@ namespace MitPin
             string kind; int s, e;
             if (end <= ManualSegmentMax && !baseOk) { s = 0; e = end; kind = caretOk ? "caret" : "tail-fallback"; }
             else if (!caretOk) { s = baseOk ? Math.Min(baseEnd, end) : 0; e = end; kind = "tail-fallback"; }
-            else if (baseOk && caret >= baseEnd) { s = baseEnd; e = Math.Max(MsSentenceEnd(v, caret), caret); kind = "baseline"; }
+            else if (baseOk && caret >= baseEnd)
+            {
+                // [FIX-SEGMENT-RANGE] Lay tron phan moi nhap tu moc cu den het doan van chua con tro (khong cat cut ben phai).
+                int le = caret;
+                while (le < end && !MsBreak(v[le])) le++;
+                s = baseEnd; e = Math.Max(le, Math.Max(MsSentenceEnd(v, caret), caret)); kind = "baseline";
+            }
             else
             {
+                // [FIX-SEGMENT-RANGE] Lay ca doan van quanh con tro (tu dau dong den het dong/doan), khong cat cut ben phai con tro.
                 int ls = caret;
                 while (ls > 0 && !MsBreak(v[ls - 1])) ls--;
-                s = ls; e = MsSentenceEnd(v, caret); kind = "caret";
+                int le = caret;
+                while (le < end && !MsBreak(v[le])) le++;
+                s = ls; e = Math.Max(le, MsSentenceEnd(v, caret)); kind = "caret";
                 int ts = s, te = e;
                 while (ts < te && MsSpace(v[ts])) ts++;
                 while (te > ts && MsSpace(v[te - 1])) te--;
@@ -4314,10 +4735,13 @@ namespace MitPin
 
         static bool ManualRangeMatches(TextPatternRange range, TextPatternRange document, string value, int start, string line)
         {
-            if (range == null || !RangeInsideDocument(range, document) || range.GetText(line.Length + 1) != line) return false;
+            if (range == null || !RangeInsideDocument(range, document)) return false;
+            string got = range.GetText(line.Length + 1);
+            if (got == null || got.Replace('\u00a0', ' ') != line.Replace('\u00a0', ' ')) return false;
             var prefix = document.Clone();
             prefix.MoveEndpointByRange(TextPatternRangeEndpoint.End, range, TextPatternRangeEndpoint.Start);
-            return prefix.GetText(start + 1) == value.Substring(0, start);
+            string pre = prefix.GetText(start + 1);
+            return pre != null && pre.Replace('\u00a0', ' ') == value.Substring(0, start).Replace('\u00a0', ' ');
         }
 
         static TextPatternRange ManualLineRange(TextPatternRange document, string value, int start, string line)
@@ -4335,6 +4759,36 @@ namespace MitPin
                 value.LastIndexOf(line, StringComparison.Ordinal) != start) return null;
             range = document.FindText(line, false, false);
             return ManualRangeMatches(range, document, value, start, line) ? range : null;
+        }
+
+        // [FIX-LINE-SELECTION] Khi UIA range.Select() bi Chromium/Electron tu choi (line-selection),
+        // dung Ctrl+A + FastPaste(expected) (expected da ghep phan truoc + ban sua + phan go them).
+        // Chi chay khi o van y nguyen currentValue va khong phai console.
+        static bool FallbackSelectAllPaste(InlineTarget anchor, TextPattern textPattern, string currentValue, string expected,
+            out bool pasteProven, out bool delayed)
+        {
+            pasteProven = false; delayed = false;
+            if (expected == null || expected.Length == 0 || expected.Length > 20000) return false;
+            var top = new IntPtr(anchor.top);
+            var focus = new IntPtr(anchor.focus);
+            if (ConsoleCls(ClassName(top)) || ConsoleCls(ClassName(focus))) return false;
+            if (!FieldStillFocused(anchor) || ModsDown()) return false;
+            if (textPattern.DocumentRange.GetText(ManualFieldLimit + 1) != currentValue) return false;
+            ReleaseModifiers();
+            var selAll = new INPUT[4];
+            selAll[0].type = INPUT_KEYBOARD; selAll[0].u.ki.wVk = 0x11; selAll[0].u.ki.dwExtraInfo = LocalTypingMarker;
+            selAll[1].type = INPUT_KEYBOARD; selAll[1].u.ki.wVk = 0x41; selAll[1].u.ki.dwExtraInfo = LocalTypingMarker;
+            selAll[2].type = INPUT_KEYBOARD; selAll[2].u.ki.wVk = 0x41; selAll[2].u.ki.dwFlags = KEYEVENTF_KEYUP; selAll[2].u.ki.dwExtraInfo = LocalTypingMarker;
+            selAll[3].type = INPUT_KEYBOARD; selAll[3].u.ki.wVk = 0x11; selAll[3].u.ki.dwFlags = KEYEVENTF_KEYUP; selAll[3].u.ki.dwExtraInfo = LocalTypingMarker;
+            System.Threading.Interlocked.Increment(ref localReset);
+            if (SendInput(4, selAll, Marshal.SizeOf(typeof(INPUT))) != 4) return false;
+            System.Threading.Thread.Sleep(55);
+            if (!FieldStillFocused(anchor) || ModsDown()) return false;
+            string clipInfo; long pasteMs;
+            string pr = FastPaste(top, focus, expected, out clipInfo, out pasteMs);
+            if (pr == "pasted") { pasteProven = true; return true; }
+            if (pr == "unconsumed" || pr == "hung") { delayed = true; return true; }
+            return false;
         }
 
         static bool ReplaceManualLines(InlineTarget anchor, TextPattern pattern, string replacement, out string reason)
@@ -4378,13 +4832,15 @@ namespace MitPin
                 if (range == null) { reason = "line-range"; return false; }
                 reason = "line-selection";
                 var original = SelOf(pattern);
+                // [FIX-NO-STUCK-SELECTION] Caret cu cua tung dong de thu gon khi chon/go that bai.
+                int originalCaret = CaretOffset(pattern);
                 range.Select();
                 bool selected = false;
-                for (int attempt = 0; attempt < 6; attempt++)
+                for (int attempt = 0; attempt < 10; attempt++)
                 {
-                    if (!FieldStillFocused(anchor) || ModsDown()) return false;
+                    if (!FieldStillFocused(anchor) || ModsDown()) { UnstickSelection(pattern, original, originalCaret); return false; }
                     var fresh = pattern.DocumentRange;
-                    if (fresh.GetText(ManualFieldLimit + 1) != current) return false;
+                    if (fresh.GetText(ManualFieldLimit + 1) != current) { UnstickSelection(pattern, original, originalCaret); return false; }
                     var selection = SelOf(pattern);
                     if (selection.Length == 1 &&
                         (TypingSelectionMatches(selection[0], range, fresh, before[line]) ||
@@ -4393,18 +4849,16 @@ namespace MitPin
                         selected = true;
                         break;
                     }
-                    System.Threading.Thread.Sleep(18);
+                    System.Threading.Thread.Sleep(25);
                 }
                 if (!selected)
                 {
-                    var selection = SelOf(pattern);
-                    if (original.Length == 1 && selection.Length == 1 && FieldStillFocused(anchor) &&
-                        TypingSelectionMatches(selection[0], range, pattern.DocumentRange, before[line])) original[0].Select();
+                    UnstickSelection(pattern, original, originalCaret);
                     return false;
                 }
                 System.Threading.Interlocked.Increment(ref localReset);
                 reason = "line-write";
-                if (!SendUnicode(after[line])) return false;
+                if (!SendUnicode(after[line])) { UnstickSelection(pattern, original, originalCaret); return false; }
                 current = current.Substring(0, start) + after[line] + current.Substring(start + before[line].Length);
                 reason = "line-ack";
                 var ack = Stopwatch.StartNew();
@@ -4468,6 +4922,8 @@ namespace MitPin
             public int invalid, checking;
             public float scale = 1;
             public bool preview;
+            // [AI-SHIMMER] > 0: mot nhip ngan (vd 400 ms) phu dung doan vua duoc AI thay; het gio thi tu tat.
+            public int oneShotMs;
             public string[] displayLines;
         }
         class ShimmerPrefs { public int fontPx = 13; public bool on = true; public string tone = "ice"; public double seconds = 1.8; }
@@ -4727,6 +5183,7 @@ namespace MitPin
         {
             lock (shimmerStartGate)
             {
+                if (workerStopping) return;
                 if (shimmerThread == null)
                 {
                     shimmerThread = new System.Threading.Thread(() => {
@@ -4734,7 +5191,8 @@ namespace MitPin
                         using (var form = new ShimmerForm())
                         {
                             shimmerForm = form; var handle = form.Handle; shimmerReady.Set();
-                            System.Windows.Forms.Application.Run();
+                            try { if (!workerStopping) System.Windows.Forms.Application.Run(); }
+                            finally { form.End(); }
                         }
                     });
                     shimmerThread.Name = "mitpin-shimmer-ui"; shimmerThread.IsBackground = true;
@@ -4753,6 +5211,25 @@ namespace MitPin
             // No thread/window/timer creation while idle, disabled or for a failed password check.
             if (shimmerThread == null) return;
             ShimmerPost(() => { if (key == null || shimmerForm.Key == key) shimmerForm.End(); });
+        }
+        // [AI-SHIMMER] Mot nhip ngan (~400 ms) phu dung doan vua duoc AI thay trong o, roi tu tat.
+        // Khong go/dan lan hai va khong can anchor/manualTargets; bo qua khi shimmer tat hoac khong co hop le.
+        const int ShimmerFlashMs = 400;
+        static void ShimmerFlash(long top, long focus, string rid, System.Windows.Rect box, string value, int segAt, string segment)
+        {
+            try
+            {
+                if (!System.Threading.Volatile.Read(ref shimmerPrefs).on || !ShimmerRectOk(box) || string.IsNullOrEmpty(segment)) return;
+                var t = new InlineTarget { top = top, focus = focus, rid = rid, value = value, segment = segment, segAt = segAt,
+                    revision = ++inlineRevision, armedAt = DateTime.UtcNow, shimmerOnly = true,
+                    fx = (int)box.X, fy = (int)box.Y, fw = (int)Math.Max(1, box.Width), fh = (int)Math.Max(1, box.Height) };
+                var shot = ShimmerCapture(t, segAt + segment.Length);
+                if (shot == null) return;
+                shot.oneShotMs = ShimmerFlashMs;
+                System.Threading.Volatile.Write(ref shimmerPending, shot);
+                ShimmerPost(() => { try { shimmerForm.Begin(shot); } catch { shimmerForm.End(); } });
+            }
+            catch { }
         }
         [StructLayout(LayoutKind.Sequential)] struct ShimmerBlend { public byte op, flags, alpha, format; }
         [StructLayout(LayoutKind.Sequential)] struct ShimmerSize { public int cx, cy; }
@@ -4911,10 +5388,12 @@ namespace MitPin
                 try
                 {
                     if (shot == null) return;
-                    if (shot.invalid != 0 || (!System.Threading.Volatile.Read(ref shimmerPrefs).on && !shot.preview) || clock.ElapsedMilliseconds >= (shot.preview ? 2000 : 65000) ||
+                    if (shot.invalid != 0 || (!System.Threading.Volatile.Read(ref shimmerPrefs).on && !shot.preview) || clock.ElapsedMilliseconds >= (shot.preview ? 2000 : shot.oneShotMs > 0 ? shot.oneShotMs : 65000) ||
                         GetForegroundWindow().ToInt64() != shot.top || FocusOf(new IntPtr(shot.top)).ToInt64() != shot.focus ||
                         (GetAsyncKeyState(0x1B) & 0x8001) != 0) { End(); return; }
-                    if (clock.ElapsedMilliseconds >= checkAt)
+                    // Mot nhip ngan: mien kiem tra lai vung chu (doan vua doi nen range da cu); van theo doi
+                    // foreground/focus moi khung de khong ve nham cho.
+                    if (shot.oneShotMs <= 0 && clock.ElapsedMilliseconds >= checkAt)
                     {
                         checkAt = clock.ElapsedMilliseconds + 125;
                         var current = shot;
@@ -4958,7 +5437,10 @@ namespace MitPin
                         g.TranslateTransform(-bounds.X, -bounds.Y);
                         bool inline = shot.lines.Length > 0;
                         var lines = inline ? shot.lines : new[] { new System.Windows.Rect(bounds.X + 4, bounds.Y + 4, bounds.Width - 8, bounds.Height - 8) };
-                        float phase = (float)((elapsed % cfg.seconds) / cfg.seconds);
+                        // Mot nhip ngan: quet MOT luot tu dau den cuoi trong dung oneShotMs thay vi lap theo cfg.seconds.
+                        float phase = shot.oneShotMs > 0
+                            ? (float)Math.Min(1.0, elapsed * 1000.0 / shot.oneShotMs)
+                            : (float)((elapsed % cfg.seconds) / cfg.seconds);
                         float band = 42 * shot.scale;
                         float center = bounds.Left - bounds.Height * .405f - band + phase * (bounds.Width + bounds.Height * .405f + 2 * band);
                         foreach (var r in lines)
@@ -5141,8 +5623,34 @@ namespace MitPin
                     result["token"] = javaToken.ToString();
                     return result;
                 }
-                var target = ReadInline(null, true);
-                if (target == null) return result;
+                // [MANUAL-READ-RETRY] UIA sometimes misses on the first read (short 35 ms budget). The
+                // press is explicit, so retry briefly instead of reporting the whole field unreadable.
+                InlineTarget target = ReadInline(null, true);
+                for (int attempt = 0; target == null && attempt < 2; attempt++)
+                {
+                    System.Threading.Thread.Sleep(60);
+                    target = ReadInline(null, true);
+                }
+                if (target == null)
+                {
+                    // [FIX-UNREAD-FALLBACK] UIA khong doc duoc o (Chromium contenteditable lop Group, renderer
+                    // ban, UIA het gio): quay ve duong clipboard nhu JetBrains — Ctrl+A/C de doc, Ctrl+A/V de
+                    // ghi, clipboard duoc tra lai sau moi buoc. Chi lam khi cua so/focus van dung scope da kiem
+                    // mat khau/quyen (khong tu nhan o khi chua kiem).
+                    var ftop = GetForegroundWindow();
+                    IntPtr ffocus = FocusOf(ftop);
+                    if (scope != null && (ftop != scope.top || ffocus != scope.focus)) { result["reason"] = "focus-changed"; return result; }
+                    LocalTypingTarget src = scope;
+                    if (src == null && localTypingTarget != null && localTypingTarget.top == ftop && localTypingTarget.focus == ffocus)
+                        src = localTypingTarget;
+                    if (src == null || src.msaaOnly || !DesktopOk()) { result["reason"] = "editor-unavailable"; return result; }
+                    javaTarget = src;
+                    javaToken = ++inlineRevision;
+                    result["reason"] = "java-window";
+                    result["token"] = javaToken.ToString();
+                    result["fallback"] = "clipboard";
+                    return result;
+                }
                 // [MUSE-LATENCY-SEGMENT] Long fields are fine now: only the segment (<= 600 chars) is sent.
                 if (target.value.Length > ManualFieldLimit) { result["reason"] = "too-long"; return result; }
                 if (scope != null && (target.top != scope.top.ToInt64() || target.focus != scope.focus.ToInt64() || target.rid != scope.rid))
@@ -5187,9 +5695,9 @@ namespace MitPin
                     if (baseKind == "nothing-new") { result["reason"] = "no-new-text"; result["base"] = "baseline"; return result; }
                     if (baseKind == "empty") { result["reason"] = "empty"; return result; }
                 }
-                // HYBRID_SHIMMER: freeze precisely at the activation caret, never include text to its right.
-                segLen = ShimmerCaretLength(segAt, segLen, capturedCaret);
-                if (segLen == 0) { result["reason"] = "no-new-text"; return result; }
+                // [FIX-SEGMENT-RANGE] Khong cat cut phan ben phai con tro bang ShimmerCaretLength nua:
+                // giu tron doan van do ManualSegmentBounds/queued da chon.
+                if (segLen <= 0) { result["reason"] = "no-new-text"; return result; }
                 string segText = target.value.Substring(segAt, segLen);
                 // Short field taken whole: keep the old whole-field write (exact value, ManualWholeField).
                 bool whole = target.value.Length <= ManualSegmentMax && segAt == 0 && segText == target.value && pending == null;
@@ -5199,7 +5707,7 @@ namespace MitPin
                 target.segCtx = ManualBaseCtx(target.value, segAt);
                 target.revision = ++inlineRevision;
                 target.armedAt = DateTime.UtcNow;
-                if (System.Threading.Volatile.Read(ref shimmerPrefs).on) target.shimmer = ShimmerCapture(target, capturedCaret);
+                if (System.Threading.Volatile.Read(ref shimmerPrefs).on) target.shimmer = ShimmerCapture(target, segAt + segLen);
                 manualTargets[target.revision] = target;
                 if (candOk)
                     manualBaseCand[target.revision] = new ManualBaseline { top = target.top, focus = target.focus, rid = target.rid,
@@ -5306,11 +5814,19 @@ namespace MitPin
                 if (ReviewNativeValue(na) != current.value) return result;
                 SendMessage(focus, EM_SETSEL, new IntPtr(coreStart), new IntPtr(coreStart + oldLen));
                 SendMessage(focus, EM_GETSEL, out start, out end);
-                if (start != coreStart || end != coreStart + oldLen || !FieldStillFocused(anchor)) return result;
+                if (start != coreStart || end != coreStart + oldLen || !FieldStillFocused(anchor))
+                {
+                    // [FIX-NO-STUCK-SELECTION] Vung chon native bi lech: thu gon ve caret cu ngay.
+                    ReleaseModifiers();
+                    SendMessage(focus, EM_SETSEL, new IntPtr(caretStart), new IntPtr(caretStart));
+                    return result;
+                }
                 System.Threading.Interlocked.Increment(ref localReset);
                 result["reason"] = "write-unconfirmed";
                 bool written = (bool)ReplaceRaw(anchor.focus, newCore)["ok"];
                 result["ok"] = written && ReviewNativeValue(na) == expected;
+                // [FIX-NO-STUCK-SELECTION] Ghi that bai: bo vung chon, khong de phim sau xoa doan.
+                if (!written) SendMessage(focus, EM_SETSEL, new IntPtr(caretStart), new IntPtr(caretStart));
                 int after = ShiftCaret(caretStart == caretEnd ? caretEnd : -1, coreStart, oldLen, newCore.Length);
                 if ((bool)result["ok"] && after >= 0 && FieldStillFocused(anchor))
                 {
@@ -5330,20 +5846,45 @@ namespace MitPin
             var breaks = new char[] { '\r', '\n', '\u2028', '\u2029' };
             // [MUSE-STALL-FIX] Paste co the den muon (Chromium ban): ghi nhan de mo rong cua so xac nhan o duoi.
             bool delayed = false;
+            // [FIX-PASTE-PROOF] FastPaste "pasted" = app DA doc du lieu tu clipboard: bang chung paste da chay.
+            bool pasteProven = false;
             if (oldCore.IndexOfAny(breaks) >= 0 || newCore.IndexOfAny(breaks) >= 0)
             {
                 var copy = new InlineTarget { top = anchor.top, focus = anchor.focus, rid = anchor.rid, value = current.value };
                 string reason;
-                if (!ReplaceManualLines(copy, textPattern, expected, out reason)) { result["reason"] = reason; return result; }
+                if (!ReplaceManualLines(copy, textPattern, expected, out reason))
+                {
+                    if ((reason == "line-selection" || reason == "line-range") &&
+                        FallbackSelectAllPaste(anchor, textPattern, current.value, expected, out pasteProven, out delayed))
+                    {
+                        // Da dan toan o bang expected (giu nguyen phan truoc & phan go them); xuong ack ben duoi.
+                    }
+                    else
+                    {
+                        result["reason"] = reason;
+                        return result;
+                    }
+                }
             }
             else
             {
                 var range = ManualLineRange(document, current.value, coreStart, oldCore);
-                if (range == null) { result["reason"] = "line-range"; return result; }
+                if (range == null)
+                {
+                    if (!FallbackSelectAllPaste(anchor, textPattern, current.value, expected, out pasteProven, out delayed))
+                    {
+                        result["reason"] = "line-range";
+                        return result;
+                    }
+                }
+                else
+                {
+                // [FIX-NO-STUCK-SELECTION] Giu caret cu de thu gon neu chon-vung that bai.
+                int originalCaret = CaretOffset(textPattern);
                 var original = SelOf(textPattern);
                 range.Select();
                 bool selected = false;
-                for (int attempt = 0; attempt < 6; attempt++)
+                for (int attempt = 0; attempt < 10; attempt++)
                 {
                     if (!FieldStillFocused(anchor) || ModsDown()) break;
                     var fresh = textPattern.DocumentRange;
@@ -5356,16 +5897,24 @@ namespace MitPin
                         selected = true;
                         break;
                     }
-                    System.Threading.Thread.Sleep(18);
+                    System.Threading.Thread.Sleep(25);
                 }
+                bool fallbackApplied = false;
                 if (!selected)
                 {
-                    var selection = SelOf(textPattern);
-                    if (original.Length == 1 && selection.Length == 1 && FieldStillFocused(anchor) &&
-                        TypingSelectionMatches(selection[0], range, textPattern.DocumentRange, oldCore)) original[0].Select();
-                    result["reason"] = "line-selection";
-                    return result;
+                    UnstickSelection(textPattern, original, originalCaret);
+                    if (FallbackSelectAllPaste(anchor, textPattern, current.value, expected, out pasteProven, out delayed))
+                    {
+                        fallbackApplied = true;
+                    }
+                    else
+                    {
+                        result["reason"] = "line-selection";
+                        return result;
+                    }
                 }
+                if (!fallbackApplied)
+                {
                 System.Threading.Interlocked.Increment(ref localReset);
                 result["reason"] = "write-unconfirmed";
                 bool typed = false;
@@ -5373,7 +5922,7 @@ namespace MitPin
                 {
                     string clipInfo; long pasteMs;
                     string pr = FastPaste(new IntPtr(anchor.top), new IntPtr(anchor.focus), newCore, out clipInfo, out pasteMs);
-                    if (pr == "pasted") typed = true;
+                    if (pr == "pasted") { typed = true; pasteProven = true; }
                     else if (pr == "unconsumed" || pr == "hung") { typed = true; delayed = true; }
                 }
                 if (!typed)
@@ -5382,20 +5931,37 @@ namespace MitPin
                     // mat vung chon khi ghi clipboard. Kiem lai va chon lai dung doan truoc khi go; chon lai
                     // van khong dung -> tu choi, khong go sai cho (truoc day go thang vao caret, lam lech chu).
                     var reselect = SelOf(textPattern);
-                    bool still = reselect.Length == 1 && TypingSelectionMatches(reselect[0], range, textPattern.DocumentRange, oldCore);
+                    var docNow = textPattern.DocumentRange;
+                    bool still = reselect.Length == 1 &&
+                        (TypingSelectionMatches(reselect[0], range, docNow, oldCore) ||
+                         ManualRangeMatches(reselect[0], docNow, current.value, coreStart, oldCore));
                     if (!still)
                     {
                         range.Select();
-                        for (int attempt = 0; attempt < 6 && !still; attempt++)
+                        for (int attempt = 0; attempt < 10 && !still; attempt++)
                         {
                             if (!FieldStillFocused(anchor) || ModsDown()) break;
                             var again = SelOf(textPattern);
-                            still = again.Length == 1 && TypingSelectionMatches(again[0], range, textPattern.DocumentRange, oldCore);
-                            if (!still) System.Threading.Thread.Sleep(18);
+                            var docAgain = textPattern.DocumentRange;
+                            still = again.Length == 1 &&
+                                (TypingSelectionMatches(again[0], range, docAgain, oldCore) ||
+                                 ManualRangeMatches(again[0], docAgain, current.value, coreStart, oldCore));
+                            if (!still) System.Threading.Thread.Sleep(25);
                         }
                     }
-                    if (!still) { result["reason"] = "line-selection"; return result; }
-                    if (!SendUnicode(newCore)) return result;
+                    if (!still)
+                    {
+                        // [FIX-NO-STUCK-SELECTION] Khong chon lai duoc: thu gon ve caret cu, khong de vung xanh.
+                        UnstickSelection(textPattern, original, originalCaret);
+                        if (!FallbackSelectAllPaste(anchor, textPattern, current.value, expected, out pasteProven, out delayed))
+                        {
+                            result["reason"] = "line-selection";
+                            return result;
+                        }
+                    }
+                    else if (!SendUnicode(newCore)) return result;
+                }
+                }
                 }
             }
             result["reason"] = "write-unconfirmed";
@@ -5450,6 +6016,30 @@ namespace MitPin
                     else { if (actualText != null) lastActual = actualText; lastKind = kind; }
                 }
             }
+            // [FIX-PASTE-PROOF] Paste chac chan da chay (app da doc clipboard) ma doc lai UIA rong, cham
+            // hoac van la ban cu: KHONG coi la that bai neu khong co bang chung trai nguoc (chuoi khac han).
+            // Truoc day ca nay bao "chua xac nhan thay chu" du chu da vao o.
+            if (!(bool)result["ok"] && pasteProven && GetForegroundWindow().ToInt64() == anchor.top)
+            {
+                var observed = Focused();
+                object latest;
+                string actualText = null;
+                bool sameField = observed != null && RidOf(observed) == anchor.rid;
+                if (sameField && observed.TryGetCurrentPattern(TextPattern.Pattern, out latest))
+                    actualText = ((TextPattern)latest).DocumentRange.GetText(ManualFieldLimit + 1);
+                bool contradiction = actualText != null && VerifyKind(actualText, expected, current.value) == "changed";
+                if (!contradiction)
+                {
+                    result["ok"] = true;
+                    result["reason"] = "written-pasted";
+                    if (caretAfter >= 0 && sameField && actualText != null && FieldStillFocused(anchor))
+                    {
+                        object pat;
+                        if (observed.TryGetCurrentPattern(TextPattern.Pattern, out pat) && RestoreCaret((TextPattern)pat, expected, caretAfter))
+                            result["caret"] = "restored";
+                    }
+                }
+            }
             if (!(bool)result["ok"])
             {
                 if (lastKind == "unchanged") result["reason"] = "write-not-delivered";
@@ -5467,11 +6057,20 @@ namespace MitPin
                 if (ReviewNativeValue(new ReviewAnchor { top = anchor.top, focus = anchor.focus, nativePid = native }) != anchor.value)
                     return result;
                 int start, end;
+                SendMessage(focus, EM_GETSEL, out start, out end);
+                int oldCaret = start;
                 SendMessage(focus, EM_SETSEL, IntPtr.Zero, new IntPtr(anchor.value.Length));
                 SendMessage(focus, EM_GETSEL, out start, out end);
-                if (start != 0 || end != anchor.value.Length || !FieldStillFocused(anchor)) return result;
+                if (start != 0 || end != anchor.value.Length || !FieldStillFocused(anchor))
+                {
+                    // [FIX-NO-STUCK-SELECTION] Khong chon duoc ca o: thu gon ve caret cu.
+                    ReleaseModifiers();
+                    SendMessage(focus, EM_SETSEL, new IntPtr(oldCaret), new IntPtr(oldCaret));
+                    return result;
+                }
                 System.Threading.Interlocked.Increment(ref localReset);
                 result["ok"] = (bool)ReplaceRaw(anchor.focus, text)["ok"];
+                if (!(bool)result["ok"]) SendMessage(focus, EM_SETSEL, new IntPtr(oldCaret), new IntPtr(oldCaret));
                 return result;
             }
 
@@ -5499,8 +6098,10 @@ namespace MitPin
             else
             {
                 var originalSelection = SelOf(textPattern);
+                // [FIX-NO-STUCK-SELECTION] Caret cu de thu gon neu chon ca o that bai / go that bai.
+                int originalCaret = CaretOffset(textPattern);
                 document.Select();
-                bool selected = false;
+                bool selected = false, sent = false;
                 try
                 {
                     for (int attempt = 0; attempt < 6; attempt++)
@@ -5519,16 +6120,11 @@ namespace MitPin
                     if (!selected || !FieldStillFocused(anchor)) return result;
                     System.Threading.Interlocked.Increment(ref localReset);
                     if (!SendUnicode(text)) return result;
+                    sent = true;
                 }
                 finally
                 {
-                    if (!selected && originalSelection.Length == 1 && FieldStillFocused(anchor))
-                    {
-                        var fresh = textPattern.DocumentRange;
-                        var ranges = SelOf(textPattern);
-                        if (ranges.Length == 1 && fresh.GetText(InlineReplacementLimit + 1) == anchor.value &&
-                            TypingSelectionMatches(ranges[0], document, fresh, anchor.value)) originalSelection[0].Select();
-                    }
+                    if (!sent) UnstickSelection(textPattern, originalSelection, originalCaret);
                 }
             }
             var ack = Stopwatch.StartNew();
@@ -5678,7 +6274,9 @@ namespace MitPin
                 }
                 finally
                 {
-                    if (selectedByUs && !r.ContainsKey("attempted"))
+                    // [FIX-NO-STUCK-SELECTION] Chua ghi (hoac ghi that bai): tra caret/vung chon cu,
+                    // khong de vung xanh con tro cho phim go sau xoa mat doan.
+                    if (selectedByUs && (!r.ContainsKey("attempted") || !(bool)r["ok"]))
                     {
                         try { RestoreTypingCaret(next, selectionRange, target.Length); } catch { }
                     }
@@ -6365,6 +6963,7 @@ $enc = New-Object System.Text.UTF8Encoding($false)
 $sr = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), $enc)
 [MitPin.W]::EmitLine($ready)
 
+try {
 while ($true) {
   $line = $sr.ReadLine()
   if ($null -eq $line) { break }
@@ -6380,5 +6979,7 @@ while ($true) {
   $res = [MitPin.W]::Exec([string]$o.id, [string]$o.cmd, $top, $focus, $rid, $txt, [string]$o.key)
   if (-not [string]::IsNullOrEmpty($res)) { [MitPin.W]::EmitLine($res) }
 }
-[void][MitPin.W]::InputDrain(3000)
-$sr.Dispose()
+} finally {
+  [void][MitPin.W]::ShutdownWorker(2600)
+  $sr.Dispose()
+}

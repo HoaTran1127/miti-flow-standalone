@@ -3,8 +3,6 @@
 
   const { invoke, el, clear, toast, openModal } = window.MitiHub;
 
-  const BANNER_KEY = 'mitiBannerTransformClosed';
-
   // Tab — "Biến đổi & Prompt": banner minh hoạ, công tắc Auto Apply, lưới thẻ prompt
   // (Polish · Kỹ Sư Prompt · Tự tạo), sửa nội dung từng thẻ và lưu vào miti.sqlite (bảng
   // PromptCard). Thẻ builtin trỏ vào slot thật của prompt-overrides.json nên sửa là đổi
@@ -30,30 +28,12 @@
     let msg = '';
     let msgKind = '';
 
-    // ---------- Banner ----------
-    let bannerClosed = false;
-    try { bannerClosed = localStorage.getItem(BANNER_KEY) === '1'; } catch {}
-    if (!bannerClosed) {
-      const banner = el('section', {
-        className: 'hero-banner',
-        'data-testid': 'miti-transform-banner',
-        style: { backgroundImage: 'url(../../../assets/banners/banner-transform.jpg)' },
-      });
-      banner.appendChild(el('button', {
-        type: 'button',
-        className: 'hero-close',
-        title: 'Thu gọn banner',
-        'aria-label': 'Thu gọn banner',
-        onClick: () => {
-          try { localStorage.setItem(BANNER_KEY, '1'); } catch {}
-          banner.remove();
-        },
-      }, '×'));
-      banner.appendChild(el('h2', { className: 'hero-title' }, 'Biến đổi & Prompt'));
-      banner.appendChild(el('p', { className: 'hero-sub' },
-        'Chọn thẻ prompt để xem/sửa nội dung gửi cho AI. Polish dùng cho Space×2, Kỹ Sư Prompt dùng cho Ctrl+Alt+F10.'));
-      stack.appendChild(banner);
-    }
+    stack.appendChild(window.MitiHub.pageBanner('transform', 'Muốn đổi giọng văn?',
+      'Tùy chỉnh prompt để MiTi viết lại câu theo ý bạn.', [
+        'Chọn thẻ prompt bạn muốn chỉnh sửa.',
+        'Mô tả cách viết bạn muốn, chẳng hạn “Rút gọn câu và giữ nguyên tên riêng”.',
+        'Bấm “Lưu” để áp dụng cho lần dùng tiếp theo.',
+      ]));
 
     const promptCard = el('section', { className: 'card', 'data-testid': 'miti-prompt-card' });
     const providerCard = el('section', { className: 'card', 'data-testid': 'miti-provider-card' });

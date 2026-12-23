@@ -397,7 +397,12 @@ async function askGemini(prompt, config, timeout, generationConfig = { maxOutput
         text = await askMuse(musePrompt,
           { timeout: 20000, firstTokenMs: 15000, noRetry: true, noStallWait: true, fastReply: true, expectedJson: !!generationConfig.responseSchema,
             ...(config.coldStartNoiseOnly ? { transport: 'noise', noWebFallback: true, timeout: Math.min(20000, config.coldStartTimeout) } : {}),
+            // [NOISE-FAST-RECYCLE] Space×2 / Gemini lỗi → Muse: kênh Noise tái dùng ack-rồi-im được thử lại
+            // một lần trên kết nối mới trong ngân sách 20 s, thay vì hỏng cả lượt sửa câu.
+            noiseFastRetry: !config.coldStartNoiseOnly,
             stats: museStats, path: config.musePath || (config.musePrompt ? 'space2' : 'gemini-fallback') });
+        // [NOISE-FAST-RECYCLE] Mốc đã thử lại: ghi kèm outcome `path space2` để nhìn log là biết.
+        if (museStats.noiseRecycle) museStats.museT = Object.assign({}, museStats.museT, { recycle: 1 });
         museT = museStats.museT || { total: Date.now() - started, via: museStats.transport || 'web' };
       } catch (museError) {
         // Thong bao loi noi bo (khong chua chu nguoi dung); danh dau de UI ghi dung engine Muse.
@@ -3054,7 +3059,7 @@ function museNoiseDefaults() {
   try {
     if (!worker || !fs.existsSync(worker)) return null;
   } catch { return null; }
-  return { enabled: true, route: 'all', idleMs: 180000, python: py, worker };
+  return { enabled: true, route: 'all', idleMs: 900000, python: py, worker };
 }
 function museNoiseRead() {
   const file = path.join(app.getPath('userData'), 'noise-experiment.json');
@@ -3139,6 +3144,15 @@ function coldStartGeminiConfig(config) {
   return { ...config, encryptedKey: keys[0] || '', backupKeys: keys.slice(1) };
 }
 let museHttpRenewFlight = null, museHttpRenewAt = 0;
+let museTypingAt = 0, museWarmCheckAt = 0;
+function museTypingWarm(now) {
+  if (now < museWarmCheckAt || accIsPrivate()) return;
+  museWarmCheckAt = now + 15000;
+  if (getCorrectionSettings().provider !== 'muse' || !museNoiseEnabled()) return;
+  museTypingAt = now;
+  if (!isMuseReady() && !noisePending && !museColdWakeFlight)
+    void museColdStartWake().catch(() => {});
+}
 function museParseSetCookies(headers) {
   const raw = typeof headers?.getSetCookie === 'function' ? headers.getSetCookie()
     : headers?.get?.('set-cookie') ? [headers.get('set-cookie')] : [];
@@ -3201,7 +3215,7 @@ function museHttpRenewAndWake({ wake = false, force = false } = {}) {
     const list = await sess.cookies.get({ url: 'https://muse.ai' });
     if (accIsPrivate()) return { ok: false, reason: 'private' };
     const cookieMap = Object.fromEntries(list.map(c => [c.name, c.value]));
-    if (!cookieMap.hatch_sess) return { ok: false, reason: 'no-cookie' };
+    if (!cookieMap.hatch_sess) { museHttpRenewAt = Date.now(); return { ok: false, reason: 'no-cookie' }; }
     const baseHeaders = () => ({
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36',
       'Origin': 'https://muse.ai',
@@ -3218,11 +3232,14 @@ function museHttpRenewAndWake({ wake = false, force = false } = {}) {
       if (typeof v === 'object') return String(v.state || v.status || v.vm_state || '').toUpperCase();
       return String(v).toUpperCase();
     };
-    const r = await fetch('https://muse.ai/api/session?vm_state=live', { method: 'GET', headers: baseHeaders(), signal: AbortSignal.timeout(8000) });
+    const r = await fetch('https://muse.ai/api/session?vm_state=live', { method: 'GET', headers: baseHeaders(), signal: AbortSignal.timeout(wake ? 4500 : 8000) });
     if (accIsPrivate()) return { ok: false, reason: 'private' };
     let rotated = await museApplyRotatedCookies(sess, r.headers, cookieMap);
     if (!r.ok) {
       museVmState = 'UNKNOWN';
+      // Loi xac thuc/mang: lui 60 s truoc lan renew ke tiep (khong do /api/session moi luot khi nguoi
+      // dung chua dang nhap lai), nhung khong giu nguyen moc thanh cong de het han som.
+      museHttpRenewAt = Date.now();
       log('muse http renew', r.status, 'rotated', rotated);
       return { ok: false, reason: 'http-' + r.status };
     }
@@ -3276,7 +3293,8 @@ function museColdStartWake() {
   if (Date.now() < museColdWakeRetryAt) return Promise.reject(new Error('muse-wake-cooldown'));
   log('muse coldstart wake start noise-only');
   const flight = (async () => {
-    await museHttpRenewAndWake({ wake: true }).catch(() => {});
+    const renewed = await museHttpRenewAndWake({ wake: true });
+    if (renewed.reason === 'no-cookie') throw Object.assign(new Error('no-cookie'), { noiseCode: 'auth' });
     // Reuse an already running mic/startup warm before opening another connection.
     // [MUSE-STALL-FIX] Tran cho noi tiep 25 s -> 4 s (25 s cuon ca luot dictation dang chay, cold-start
     // chi han 12-20 s). Het tran ma van ban thi tra `skipped:'busy'`, khong mo ket noi thu hai.
@@ -3284,13 +3302,23 @@ function museColdStartWake() {
     // [MUSE-WARM-SERIAL] warm KHONG chen vao luot dictation dang chay: luot dang bay tu mo va giu ket noi.
     if (accIsPrivate()) throw privateErr();
     if (noisePending > 0) return { ready: false, skipped: 'busy' };
-    if (!isMuseReady()) await askMuseNoise(null, { timeoutMs: 25000 });
+    if (!isMuseReady()) {
+      try {
+        await askMuseNoise(null, { timeoutMs: 9500, renewed: true });
+      } catch (e) {
+        // Only retry a warm-up. Never replay a user's prompt.
+        if (e.noiseCode !== 'auth' || accIsPrivate() || noisePending) throw e;
+        const refresh = await museHttpRenewAndWake({ wake: true, force: true });
+        if (!refresh.ok || accIsPrivate() || noisePending) throw e;
+        await askMuseNoise(null, { timeoutMs: 6500, renewed: true });
+      }
+    }
     if (accIsPrivate()) throw privateErr();
     if (!isMuseReady()) throw new Error('muse-wake-not-ready');
     log('muse coldstart wake ready');
     return { ready: true };
   })().catch(error => {
-    museColdWakeRetryAt = Date.now() + 5000;
+    museColdWakeRetryAt = Date.now() + (error.noiseCode === 'auth' ? 60000 : 15000);
     log('muse coldstart wake failed', error.noiseCode || 'unavailable');
     throw error;
   }).finally(() => { if (museColdWakeFlight === flight) museColdWakeFlight = null; });
@@ -3311,10 +3339,19 @@ async function coldStartWait(promise, ms, signal) {
   } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
 }
 async function museColdStartRoute({ config, gemini, muse, onEngine, signal }) {
+  if (accIsPrivate()) throw privateErr();
   if (config.provider !== 'muse' || (typeof accLabFake !== 'undefined' && accLabFake) ||
-      accIsPrivate() || isMuseReady() || !museNoiseEnabled() || !hasColdStartGeminiKey(config)) return muse();
+      isMuseReady() || !museNoiseEnabled() || !hasColdStartGeminiKey(config)) return muse();
+  if (signal?.aborted) throw new Error('reply cancelled');
   const started = Date.now(), wake = museColdStartWake();
   wake.catch(() => {});
+  await coldStartWait(wake, 3500, signal).catch(() => {});
+  if (accIsPrivate()) throw privateErr();
+  if (signal?.aborted) throw new Error('reply cancelled');
+  if (isMuseReady()) {
+    log('correction route=muse-warmed');
+    return muse();
+  }
   log('correction route=gemini-coldstart', 'museWarming=' + !!museColdWakeFlight);
   try {
     const text = await gemini();
@@ -3327,9 +3364,10 @@ async function museColdStartRoute({ config, gemini, muse, onEngine, signal }) {
     if (signal?.aborted) throw error;
     log('correction route=muse-coldstart-fallback');
     // Overall fallback budget includes Gemini, wake queue, and the Muse reply. No DOM fallback.
-    const remaining = () => 45000 - (Date.now() - started);
+    const remaining = () => 20000 - (Date.now() - started);
     await coldStartWait(wake, remaining(), signal);
     if (accIsPrivate()) throw privateErr();
+    if (remaining() < 1500) throw error;
     return coldStartWait(Promise.resolve().then(() => {
       if (accIsPrivate()) throw privateErr();
       if (signal?.aborted) throw error;
@@ -3367,15 +3405,19 @@ function museNoiseWakeBg(code, recheckMs) {
 async function askMuseNoiseNow(prompt, o) {
   if (o && typeof o.before === 'function') o.before();
   if (accIsPrivate()) throw privateErr();
-  if (typeof isMuseReady === 'function' && typeof museHttpRenewAndWake === 'function' && (!isMuseReady() || Date.now() - museHttpRenewAt > 5 * 60000)) {
-    await museHttpRenewAndWake({ wake: !isMuseReady() }).catch(() => {});
+  // Nap bridge TRUOC khi kiem readiness: isMuseReady() doc isReady() cua chinh bridge nay, luot dau tien
+  // sau khoi dong khong duoc tuong la "chua san sang" chi vi bridge chua duoc require.
+  museNoiseBridge ||= require(workerFile('muse-noise-bridge.js'));
+  // [MUSE-FAST-PATH] Phien da warm (Noise bridge san sang) thi KHONG await /api/session tren duong gang:
+  // chi renew khi chua san sang; museHttpRenewAndWake tu chan 60 s giua cac lan va dat lai moc khi loi.
+  if (typeof isMuseReady === 'function' && typeof museHttpRenewAndWake === 'function' && !o?.renewed && !isMuseReady()) {
+    await museHttpRenewAndWake({ wake: true }).catch(() => {});
     if (accIsPrivate()) throw privateErr();
   }
   const session = require('electron').session.fromPartition('persist:muse');
   const list = await session.cookies.get({url:'https://muse.ai'});
   if (accIsPrivate()) throw privateErr();
   const cookies = Object.fromEntries(list.map(c => [c.name,c.value]));
-  museNoiseBridge ||= require(workerFile('muse-noise-bridge.js'));
   // [A1] Truyen cau hinh da cache cho bridge (khoi readFileSync moi luot); khong doc duoc thi bridge tu doc dia.
   let noiseCfg = null;
   try { noiseCfg = museNoiseRead(); } catch {}
@@ -3398,7 +3440,7 @@ async function askMuseNoiseNow(prompt, o) {
     timeoutMs: o && o.timeoutMs, replyMs: o && o.replyMs});
   if (typeof museVmState !== 'undefined') museVmState = 'RUNNING';
   // [MUSE-LATENCY-SEGMENT] connect = session/wake/token/noise/subscribe khi mo ket noi moi; ev = so su kien da khop.
-  log('muse noise done',result.ms,'ms','reused',result.reused,'chars',result.text.length,
+  log('muse noise done','route noise',result.ms,'ms','reused',result.reused,'chars',result.text.length,
     'connect',result.connectMs == null ? '-' : Math.round(result.connectMs),'ev',result.events == null ? '-' : result.events,
     'ack',result.ackMs ?? null,'first',result.firstMs == null ? null : Math.round(result.firstMs));
   return result;
@@ -3430,11 +3472,36 @@ async function museNoiseTry(prompt, opts) {
   // noi goi khong dat tran; co tran that (cold-start, cau Space×2) thi dung dung tran do.
   const replyMs = Math.min((opts.callerTimeout || opts.timeout) || 90000, 85000);
   const t0 = Date.now();
+  const before = () => {
+    if (review && (review.done || review.reviewCancelled)) { const e = new Error('review expired in queue'); e.noiseNoFallback = true; throw e; }
+    if (typeof opts.onStart === 'function') { try { opts.onStart(); } catch {} }
+  };
+  // [NOISE-FAST-RECYCLE] Lượt tái dùng kênh Noise trả `ack` rồi im (worker `first-timeout`): kênh hỏng,
+  // worker đã đóng phiên và bỏ danh tính. Recycle + thử lại MỘT lần trên kết nối mới nếu ngân sách thời
+  // gian còn đủ (không phụ thuộc ngưỡng `firstTokenMs`, nên vẫn chạy khi caller cắt ngắn timeout).
+  // [NOISE-FAST-RECYCLE] Bat khi noi goi xin (`noiseFastRetry`) HOAC luot tu chon duong Noise de sua cau
+  // JSON (Space×2/Copilot, Gemini loi -> Muse). Luot web/ep kieu Chinh xac (transport do nguoi goi dat)
+  // khong recycle: hong thi giu loi nhu cu.
+  const fastRetry = !!((opts.noiseFastRetry || opts.expectedJson) && opts.transport !== 'web');
+  const retryLeftMs = () => {
+    const left = (opts.callerTimeout || opts.timeout || 0) - (Date.now() - t0);
+    return left >= 3000 ? Math.min(replyMs, left) : 0;
+  };
+  const stalledBeforeFirst = (e) => !!(e && e.noiseStage === 'ack' && e.ackMs != null && e.noiseCode === 'timeout' &&
+    e.reused === true && (e.ackMs <= FIRST_TOKEN_MS || /first token timeout/.test(String(e.message || ''))));
   try {
-    const r = await askMuseNoise(pr, { replyMs, timeoutMs: replyMs + 20000, before: () => {
-      if (review && (review.done || review.reviewCancelled)) { const e = new Error('review expired in queue'); e.noiseNoFallback = true; throw e; }
-      if (typeof opts.onStart === 'function') { try { opts.onStart(); } catch {} }
-    } });
+    let r;
+    try {
+      r = await askMuseNoise(pr, { replyMs, timeoutMs: replyMs + 20000, before });
+    } catch (e) {
+      if (!fastRetry || !stalledBeforeFirst(e)) throw e;
+      const left = retryLeftMs();
+      if (!left) throw e;
+      const b = museNoiseBridge && typeof museNoiseBridge.diagnostic === 'function' ? museNoiseBridge.diagnostic() : null;
+      log('muse noise recycle', 'ack', e.ackMs, 'ms', 'left', left, 'ms', b && b.code === 'noise-first-timeout' ? 'worker closed' : '-');
+      stats.noiseRecycle = true;
+      r = await askMuseNoise(pr, { replyMs: left, timeoutMs: left + 15000, before });
+    }
     if (useFull) { stats.compactDowngraded = true; stats.promptMode = 'memory-bootstrap'; }
     stats.transport = 'noise'; stats.navigated = false; stats.noiseAckMs = r.ackMs ?? null;
     stats.ms_first_token = r.firstMs == null ? null : Math.round(r.firstMs);
@@ -3483,7 +3550,7 @@ async function museNoiseTry(prompt, opts) {
       throw err;
     }
     if (stage === 'pre' || stage === 'rejected') {
-      log('muse noise fallback web', stage, msg.slice(0, 80), code || '-');
+      log('muse noise fallback web','route web',stage, msg.slice(0, 80), code || '-');
       stats.noiseFallback = stage; stats.noiseCode = code || null;
       museNoiseLast = { ok: false, stage, code: code || null, at: Date.now() };
       return { used: false };
@@ -3501,6 +3568,9 @@ async function museNoiseTry(prompt, opts) {
 // Sua cau Chinh xac (provider=muse): Noise truoc; Noise loi (pre/rejected) roi ve web DOM thi tran cung 12 s
 // (tinh ca xep hang/nap trang) de luot cho sua cau khong treo lau. Noise tat -> web giu ngan sach cu.
 const MUSE_WEB_FALLBACK_MS = 12000;
+// [NOISE-FIRST-WATCHDOG] Cùng ngưỡng với bridge (`FIRST_TOKEN_MS`): ack nhanh hơn mức này mà không có
+// sự kiện = kênh hỏng, không phải "Muse đang nghĩ chậm".
+const FIRST_TOKEN_MS = 4000;
 function museWebCap(opts) {
   return opts && opts.webCapMs > 0 && opts.stats && opts.stats.noiseFallback ? opts.webCapMs : 0;
 }
@@ -3700,6 +3770,7 @@ async function askMuse(prompt, opts) {
     return nz.text;
   }
   if (opts.noWebFallback) throw new Error('muse-noise-unavailable');
+  log('askMuse route web', opts.stats.noiseFallback || 'noise-off', Date.now() - t0, 'ms');
   const webCap = museWebCap(opts);
   if (webCap) {
     timeout = Math.min(timeout, webCap);
@@ -5375,11 +5446,70 @@ function sensLookup(text) {
 // Chi so do, khong noi dung (luat rieng tu: handler nay duoc goi ca khi accMode = private).
 const sensStat = { n: 0, warn: 0, last: null, at: 0 };
 
+// [ASR-GATE-2] Cong chan IM LANG ap cho MOI dong may (Groq / sherpa / Whisper may): bam mic khong noi gi
+// hoac chi mot tieng "cach" cung khong duoc sinh chu ao roi dan vao o.
+// Hop le khi dong thoi: dai >= 250 ms, RMS >= -42 dBFS (0.008), dinh >= 0.027, >= 10 % khung 20 ms tren -45 dBFS.
+const ASR_MIN_SAMPLES = 4000; // 250 ms @ 16 kHz
+const ASR_RMS_MIN = 0.008;
+function asrSilenceGate(pcm) {
+  const n = Math.floor((pcm && pcm.length || 0) / 2);
+  if (!n) return { silent: true, why: 'empty', durMs: 0, rms: 0, peak: 0, voiced: 0 };
+  let pk = 0, sq = 0;
+  for (let i = 0; i < n; i++) {
+    const v = pcm.readInt16LE(i * 2) / 32768, a = v < 0 ? -v : v;
+    if (a > pk) pk = a;
+    sq += v * v;
+  }
+  const rms = Math.sqrt(sq / n);
+  const frame = 320, frames = Math.floor(n / frame);
+  let loud = 0;
+  for (let f = 0; f < frames; f++) {
+    let s = 0;
+    for (let i = f * frame; i < (f + 1) * frame; i++) { const v = pcm.readInt16LE(i * 2) / 32768; s += v * v; }
+    if (20 * Math.log10(Math.max(Math.sqrt(s / frame), 1e-9)) > -45) loud++;
+  }
+  const voiced = frames ? loud / frames : 0;
+  const durMs = Math.round(n / 16);
+  const why = n < ASR_MIN_SAMPLES ? 'too-short'
+    : rms < ASR_RMS_MIN ? 'rms'
+      : pk < 0.027 ? 'peak'
+        : voiced < 0.10 ? 'voiced' : '';
+  return { silent: !!why, why, durMs, rms, peak: pk, voiced };
+}
+// [ASR-HALLUC] Khoang lang/giong rac hay lam Whisper "bia" cau quen thuoc (YouTube/phu de) hoac chuoi chi
+// co dau cau; no_speech_prob cao cung la dau hieu doan bia. Loc SAU ASR, truoc khi tra chu cho client dan.
+const ASR_HALLUC_RE = /(c[ảa]m [ơo]n (c[áa]c b[ạa]n|[a-z ]{0,20})[ ]?[đd][ãa] xem|h[ãa]y [đd][ăa]ng k[ýy]|đ[ăa]ng k[ýy] k[êe]nh|subscribe (cho|to)|subtitles? by|amara\.org|thank(s| you) for watching|please subscribe|video n[àa]y [đd][ưu][ợo]c t[àa]i tr[ợo] b[ởo]i|nh[ạa]c n[ềe]n\s*:|www\.|https?:\/\/)/i;
+// [ASR-HALLUC-2] Whisper tieng Viet hay bia "Chao cac ban" / "Hen gap lai" tren clip ngan/on nen.
+const ASR_SHORT_GREETING_RE = /^(?:(?:xin\s+)?ch[àa]o\s+(?:c[áa]c\s+b[ạa]n|m[ọo]i\s+ng[ưu][ờo]i|qu[ýy]\s+v[ịi])|h[ẹe]n\s+g[ặa]p\s+l[ạa]i(?:\s+c[áa]c\s+b[ạa]n)?|t[ạa]m\s+bi[ệe]t)[.!?\s]*$/i;
+function asrHallucinated(text, meta) {
+  const s = String(text || '').trim();
+  if (!s) return null;
+  if (/^[\s.,!?;:…"'()\-–—]*$/.test(s)) return 'dots';
+  if (s.length <= 120 && ASR_HALLUC_RE.test(s)) return 'stock';
+  const nsp = meta && Number(meta.noSpeechProb);
+  const dur = meta && Number(meta.durSec);
+  const rms = meta && Number(meta.rms);
+  if (ASR_SHORT_GREETING_RE.test(s) && (
+    (Number.isFinite(dur) && dur < 2.2) ||
+    (Number.isFinite(nsp) && nsp >= 0.35) ||
+    (Number.isFinite(rms) && rms < 0.025)
+  )) return 'short-greeting';
+  if (Number.isFinite(nsp) && nsp >= 0.6 && (!Number.isFinite(dur) || dur < 4)) return 'no-speech';
+  return null;
+}
+
 async function transcribeAudio(rq) {
   const pcm = pcmOfRequest(rq);
   if (!pcm || !pcm.length) return null;
   const lang = wantedLang(rq);
   const prompt = asrPromptOf(rq);
+  // [ASR-GATE-2] Chan am cam TRUOC moi dong may: khong gui Groq, khong nap Whisper, khong dan gi.
+  const gate = asrSilenceGate(pcm);
+  if (gate.silent) {
+    const t = Date.now();
+    log('asr silent gate', gate.why, gate.durMs + 'ms', 'rms', gate.rms.toFixed(4), 'peak', gate.peak.toFixed(4), 'voiced', gate.voiced.toFixed(2));
+    return { text: '', lang: lang || '', ms: Date.now() - t, engine: 'local', asr: 'gate', fixes: 0, snippetWhole: false, silent: true, gate: gate.why };
+  }
   // Chan luu audio (MAC DINH TAT): chi bat khi nguoi dung muon do A/B model tren chinh giong
   // that cua minh. Ghi file PCM 16 kHz mono vao userData/asr-fixtures.
   if (storeGet().prefs.asrDump && pcm.length > 32000) {
@@ -5425,7 +5555,15 @@ async function transcribeAudio(rq) {
     // [GROQ-ASR] Groq chi chay khi nguoi dung chon groq-whisper, co khoa va khong Rieng tu; loi -> Whisper may.
     if (typeof asrActiveGroq === 'function' && asrActiveGroq() && !groqAudioGate(pcm)) log('groq asr skip: am cam');
     else if (typeof asrActiveGroq === 'function' && asrActiveGroq()) {
-      try { r = await groqTranscribe(pcm, lang, ''); } // [GROQ-FIX] khong prompt, xem dau khoi ASR_MODELS
+      try {
+        r = await groqTranscribe(pcm, lang, '', { format: 'verbose_json' }); // [GROQ-FIX] khong prompt, bat verbose_json de lay no_speech_prob loc ao giac
+        if (r && Array.isArray(r.segs) && r.segs.length) {
+          const nsps = r.segs.map(g => g && g.no_speech_prob).filter(Number.isFinite);
+          const lps = r.segs.map(g => g && g.avg_logprob).filter(Number.isFinite);
+          if (nsps.length) r.nsp = Math.max(...nsps);
+          if (lps.length) r.lp = Number((lps.reduce((a, b) => a + b, 0) / lps.length).toFixed(2));
+        }
+      }
       catch (e) { log('groq asr fail -> whisper', String(e && e.message || e).slice(0, 60)); r = null; }
     }
     if (!r && typeof asrActiveSherpa === 'function' && asrActiveSherpa()) {
@@ -5437,9 +5575,15 @@ async function transcribeAudio(rq) {
     if (!r) r = await asrRun(pcm, lang, prompt, prefer);
     entry.rawText = String(r.text || '').trim();
     entry.contextRevision = asrContextRevision;
-    const fixed = dictFix(entry.rawText);
+    let fixed = dictFix(entry.rawText);
+    // [ASR-HALLUC] Loc cau ao giac (YouTube/phu de/dau cham/chao ngan) va no_speech_prob cao truoc khi tra chu.
+    const hallu = asrHallucinated(fixed.text, { noSpeechProb: r.nsp, durSec: pcm.length / 32000, rms: gate.rms });
+    if (hallu) {
+      log('asr hallucination drop', hallu, String(fixed.text || '').length);
+      fixed = { text: '', fixes: 0, snippetWhole: false };
+    }
     log('asr local', r.ms, 'ms', r.engine, r.escalated ? '(escalate)' : '', r.relanged ? '(relang ' + r.relanged + ')' : '',
-      r.loopfix ? '(loop-fix)' : '', r.gate ? '(am cam ' + r.gate + ')' : '',
+      r.loopfix ? '(loop-fix)' : '', r.gate ? '(am cam ' + r.gate + ')' : '', hallu ? '(hallucination ' + hallu + ')' : '',
       'lp', r.lp,
       'lang', r.lang, 'prob', r.prob, 'hot', prompt ? prompt.length : 0, 'len', fixed.text.length,
       r.truncated ? 'truncated cap ' + ASR_CAP_MS : '',
@@ -7065,6 +7209,7 @@ function typingDictRatio(f) { const n = f.aiFixCount + f.hits, d = n + f.undone 
 function typingDictApplySource(pair, source) {
   const f = typingDictFields(pair);
   if (source === 'accept') { f.score += TD_SCORE.accept[Math.min(f.hits, 2)]; f.hits++; }
+  if (source === 'manual-edit') f.score += 60;
   if (source === 'ai-fix') { f.score += TD_SCORE.aiFix; f.aiFixCount++; }
   if (source === 'telex' && !f.telex) { f.score += TD_SCORE.telex; f.telex = true; }
   if (source === 'auto-hit') { f.score += TD_SCORE.autoHit; f.hits++; }
@@ -7072,12 +7217,21 @@ function typingDictApplySource(pair, source) {
   if (source === 'dismiss') f.dismissed++;
   return f;
 }
-function typingDictTier(f, blocked) {
+function typingDictTier(f, blocked, pair) {
+  // [MANUAL-PAIR] A pair the user explicitly added (both sides) is forced to auto until they undo it.
+  if (pair && pair.force === true && pair.enabled !== false && f.scope !== 'read') return f.undone < TD_UNDO_MAX;
+  if (pair?.pauseAfterUndo) return false;
   const ratio = typingDictRatio(f);
+  // One confirmation plus a previous AI/manual observation is enough for an unambiguous typo.
+  if (pair && f.scope !== 'read' && !blocked && !f.undone && !f.dismissed && f.hits > 0 &&
+      f.score >= 70 && pair.from.length >= 3 && isInvalidVietnameseSyllable(pair.from) &&
+      isValidVietnameseWord(pair.to)) return true;
   return f.scope !== 'read' && !blocked && f.undone < TD_UNDO_MAX && ratio >= TD_RATIO_DOWN &&
     (f.auto || f.score >= TD_AUTO_SCORE || (f.aiFixCount >= TD_AI_MIN && ratio >= TD_RATIO_UP));
 }
 function typingDictBlocked(p, s) {
+  // A manual pair (`+ Thêm cụm từ` / auto toggle) overrides the same-word rule: the user asked for it.
+  if (p && p.force === true) return false;
   if (isValidVietnameseWord(p.from) && isValidVietnameseWord(p.to) && p.from.toLowerCase() !== p.to.toLowerCase()) return true;
   if (Object.values(s.dictionary || {}).some(x => x && !x.is_deleted && String(x.word).toLowerCase() === p.from.toLowerCase())) return true;
   return [...(s.asrSwaps || []), ...(s.swapSuggest || []), ...TD_SEED].some(x => x && !x.rejected && x.enabled !== false &&
@@ -7093,7 +7247,7 @@ function swapSuggestTrim(list) {
   return read.concat(type);
 }
 function typingDictScoreAndLearn(source, pairs) {
-  if ((source === 'ai-fix' || source === 'read') && accIsPrivate()) return 0;
+  if (accIsPrivate() || (!typingDictOn && source !== 'read')) return 0;
   const s = storeGet(); let n = 0;
   for (const pair of pairs.slice(0, TD_AI_PAIRS_MAX)) {
     const { from, to } = pair; if (!typingPairOk(from, to)) continue;
@@ -7105,7 +7259,7 @@ function typingDictScoreAndLearn(source, pairs) {
     // Transfer its typing evidence once instead of letting the legacy read row mask it.
     if (active && suggested && !suggested.rejected && typingDictFields(active).scope === 'read' && typingDictFields(suggested).scope !== 'read')
       Object.assign(active, typingDictFields(suggested), { scope: 'both' });
-    if (p && (p.rejected || p.enabled === false)) continue;
+    if (p && (p.rejected || p.enabled === false || p.typingOff)) continue;
     if (!p) {
       if (source === 'read') continue;
       const seed = TD_SEED.find(key);
@@ -7114,8 +7268,10 @@ function typingDictScoreAndLearn(source, pairs) {
     }
     const before = typingDictFields(p);
     let f = typingDictApplySource(p, source);
-    if (source === 'read' && f.scope === 'type' || source === 'ai-fix' && f.scope === 'read') f.scope = 'both';
-    f.auto = typingDictTier(f, typingDictBlocked({ ...p, ...f }, s));
+    if (source === 'undo' && !p.force) p.pauseAfterUndo = true;
+    if (source === 'accept' || source === 'manual-edit') delete p.pauseAfterUndo;
+    if (source === 'read' && f.scope === 'type' || ['ai-fix','manual-edit'].includes(source) && f.scope === 'read') f.scope = 'both';
+    f.auto = typingDictTier(f, typingDictBlocked({ ...p, ...f }, s), p);
     Object.assign(p, f); p.last = Date.now(); n++;
     if (!before.auto && f.auto && f.scope === 'both' && !/\s/.test(to) && hotwordOk(to) &&
         !Object.values(s.dictionary || {}).some(x => x && !x.is_deleted && String(x.word).toLowerCase() === to.toLowerCase())) {
@@ -7142,8 +7298,56 @@ function typingDictDiffPairs(orig, fixed) {
   }
   flush(); return pairs.slice(0,TD_AI_PAIRS_MAX);
 }
-function typingDictLearnAiFix(orig, fixed) { return accIsPrivate() ? 0 : typingDictScoreAndLearn('ai-fix', typingDictDiffPairs(orig,fixed)); }
+function typingDictLearnAiFix(orig, fixed) {
+  if (accIsPrivate() || !typingDictOn) return 0;
+  const count = typingDictScoreAndLearn('ai-fix', typingDictDiffPairs(orig,fixed));
+  typingDictStat.aiLearned += count;
+  return count;
+}
 function typingDictNoteRead(from,to) { return accIsPrivate() ? 0 : typingDictScoreAndLearn('read',[{from,to}]); }
+// [MANUAL-PAIR] "+ Thêm cụm từ" with both sides (vd: flơ -> Flow) means the user wants Space to fix it
+// immediately. Create/force a typing swap pair (local only, works in Riêng tư), and switch off other
+// typing pairs with the same input (different output) so the worker table has exactly one winner.
+// Turning the toggle off drops it back to "Chỉ gợi ý" (score = TD_SUGGEST_MIN).
+function typingDictManualPair(from, to, on) {
+  const f = String(from || '').normalize('NFC').trim(), t = String(to || '').normalize('NFC').trim();
+  if (!f || !t) return { ok: false, error: 'bad-request' };
+  if (!typingPairOk(f, t)) return { ok: false, error: 'bad-pair' };
+  const s = storeGet();
+  s.asrSwaps = Array.isArray(s.asrSwaps) ? s.asrSwaps : [];
+  s.swapSuggest = Array.isArray(s.swapSuggest) ? s.swapSuggest : [];
+  const fk = SWAP_DEACCENT(f).toLowerCase(), tk = SWAP_DEACCENT(t).toLowerCase();
+  const all = [...s.asrSwaps, ...s.swapSuggest];
+  const sameFrom = p => !!p && SWAP_DEACCENT(String(p.from || '')).toLowerCase() === fk;
+  const sameTo = p => !!p && SWAP_DEACCENT(String(p.to || '')).toLowerCase() === tk;
+  if (on) {
+    let p = all.find(x => sameFrom(x) && sameTo(x)) || all.find(x => sameFrom(x) && x.force === true);
+    if (!p) { p = { from: f, to: t, n: 1, first: Date.now(), last: Date.now(), scope: 'type', score: TD_AUTO_SCORE }; s.asrSwaps.push(p); }
+    p.from = f; p.to = t; p.enabled = true; p.rejected = false;
+    if (p.scope === 'read') p.scope = 'both';
+    delete p.pauseAfterUndo; p.force = true; p.manual = true; p.auto = true; p.telex = p.telex === true;
+    p.score = Math.max(TD_INT(p.score), TD_AUTO_SCORE); p.last = Date.now();
+    for (const q of all) {
+      if (!q || q === p || !sameFrom(q) || sameTo(q)) continue;
+      if (q.force === true) { q.force = false; q.manual = false; q.auto = false; }
+      q.typingOff = true; q.manualOffBy = fk;
+    }
+    storeSave(); typingDictScheduleSync(0);
+    const auto = typingDictTables(storeGet(), typingDictOn !== false).auto.length;
+    log('typing dict manual pair on', 'fromLen', f.length, 'auto', auto);
+    return { ok: true, on: true, auto };
+  }
+  const p = all.find(x => sameFrom(x) && sameTo(x) && x.force === true);
+  for (const q of all) {
+    if (q && q.manualOffBy === fk) { q.typingOff = false; delete q.manualOffBy; }
+  }
+  if (!p) return { ok: true, on: false, changed: false };
+  p.force = false; p.manual = false; p.auto = false;
+  p.score = Math.min(TD_INT(p.score), TD_SUGGEST_MIN); p.last = Date.now();
+  storeSave(); typingDictScheduleSync(0);
+  log('typing dict manual pair off', 'fromLen', f.length);
+  return { ok: true, on: false, changed: true };
+}
 function typingDictTables(s, on) {
   const tables = { auto: [], suggest: [], words: [] }; if (!on) return tables;
   const seen = new Set();
@@ -7151,21 +7355,21 @@ function typingDictTables(s, on) {
     if (!p || !p.from || !p.to) continue;
     const key = SWAP_DEACCENT(p.from)+'\x01'+p.to.toLowerCase(); if(seen.has(key)) continue; seen.add(key);
     const f=typingDictFields(p);
-    if(p.enabled===false || p.rejected || f.scope==='read' || !typingPairOk(p.from,p.to)) continue;
-    const auto = typingDictTier(f,typingDictBlocked(p,s));
+    if(p.enabled===false || p.rejected || p.typingOff===true || f.scope==='read' || !typingPairOk(p.from,p.to)) continue;
+    const auto = typingDictTier(f,typingDictBlocked(p,s),p);
     if(auto && tables.auto.length<TD_AUTO_MAX) tables.auto.push({from:p.from,to:p.to});
-    else if(!auto && f.score>=TD_SUGGEST_MIN && f.score<TD_AUTO_SCORE && tables.suggest.length<TD_SUGGEST_MAX) tables.suggest.push({from:p.from,to:p.to});
+    else if(!auto && f.score>=TD_SUGGEST_MIN && f.undone<TD_UNDO_MAX && tables.suggest.length<TD_SUGGEST_MAX) tables.suggest.push({from:p.from,to:p.to});
   }
   const words=new Set(); const add=w=>{if(typeof w==='string' && w.length>=2 && w.length<=TD_MAX_CH && /^[\p{L}]+$/u.test(w) && !secretLike(w) && hotwordOk(w) && !words.has(w.toLowerCase())) {words.add(w.toLowerCase());tables.words.push(w);}};
   for(const x of Object.values(s.dictionary||{}).filter(x=>x && !x.is_deleted && !x.is_snippet).slice(-TD_WORDS_MAX).reverse()) add(x.word);
   for(const p of [...tables.auto,...tables.suggest]) if(tables.words.length<600) add(p.to);
   return tables;
 }
-function typingDictEncode(ver,t,on) { return [`v\t${ver}\t${on?1:0}`,...t.auto.map(p=>`a\t${p.from}\t${p.to}`),...t.suggest.map(p=>`s\t${p.from}\t${p.to}`),...t.words.map(w=>`w\t${w}`)].join('\n')+'\n'; }
+function typingDictEncode(ver,t,on,learn=false) { return [`v\t${ver}\t${on?1:0}`, ...(learn ? ['learn'] : []),...t.auto.map(p=>`a\t${p.from}\t${p.to}`),...t.suggest.map(p=>`s\t${p.from}\t${p.to}`),...t.words.map(w=>`w\t${w}`)].join('\n')+'\n'; }
 let tdSyncTimer=null,tdSyncFirstAt=null,tdVer=0,tdSentProc=null,tdSentSig=null,tdSyncChain=Promise.resolve();
-const typingDictSent=new Map(), typingDictStat={stale:0,wordAccepts:0,wordDismiss:0,syncs:0};
+const typingDictSent=new Map(), typingDictStat={shown:0,accepted:0,dismissed:0,autoApplied:0,undone:0,manualLearned:0,aiLearned:0,stale:0,wordAccepts:0,wordDismiss:0,syncs:0};
 // [UI5TAB] Cho Hub biet bang go da duoc day xuong worker bao nhieu lan (hien "da dong bo" that).
-function typingDictSnapshot(){ return { syncs: typingDictStat.syncs, stale: typingDictStat.stale,
+function typingDictSnapshot(){ return { ...typingDictStat,
   sent: !!(pinProc && tdSentProc === pinProc), worker: !!pinProc }; }
 function typingDictSentPush(v,t) { typingDictSent.set(v,t);while(typingDictSent.size>3) typingDictSent.delete(typingDictSent.keys().next().value); }
 function typingDictScheduleSync(delay=TD_SYNC_DEBOUNCE_MS,now=Date.now()) {
@@ -7177,10 +7381,10 @@ function typingDictSyncNow(force) {
   const run=async()=>{
     if(!pinProc) return {ok:false,reason:'no-worker'};
     if(typeof typingIsEnabled==='function') typingIsEnabled();
-    const proc=pinProc,on=typingDictOn!==false,t=typingDictTables(storeGet(),on),sig=JSON.stringify([on,t]);
+    const proc=pinProc,on=typingDictOn!==false,t=typingDictTables(storeGet(),on),learn=on&&!accIsPrivate(),sig=JSON.stringify([on,t,learn]);
     if(!force && proc===tdSentProc && sig===tdSentSig) return {ok:true,same:true};
     const v=++tdVer;typingDictSentPush(v,t);
-    try { const r=await pinCall('typingdictset',{text:typingDictEncode(v,t,on)});
+    try { const r=await pinCall('typingdictset',{text:typingDictEncode(v,t,on,learn)});
       if(!r.ok || pinProc!==proc) throw new Error('not-applied');tdSentProc=proc;tdSentSig=sig;typingDictStat.syncs++;
       log('typing dict sync','v',v,'auto',t.auto.length,'suggest',t.suggest.length,'words',t.words.length);return r;
     } catch {log('typing dict sync fail','worker');return {ok:false};}
@@ -7189,6 +7393,13 @@ function typingDictSyncNow(force) {
 }
 function typingDictOnEvent(o) {
   const event=String(o.event||'').replace('typing-dict-','');
+  if (!typingDictOn) return;
+  if (event === 'edit') {
+    if (o.v !== tdVer || accIsPrivate() || !typingPairOk(o.from,o.to) || o.from.length < 3 ||
+        !isInvalidVietnameseSyllable(o.from) || !isValidVietnameseWord(o.to)) return;
+    typingDictStat.manualLearned += typingDictScoreAndLearn('manual-edit', [{from:o.from,to:o.to}]);
+    return;
+  }
   if(!['suggest','accept','dismiss','applied','undo'].includes(event)) return;
   if(['suggest','accept','dismiss'].includes(event) && !['s','w'].includes(o.t)) return;
   const t=typingDictSent.get(o.v);if(!t) {typingDictStat.stale++;log('typing dict stale');return;}
@@ -7199,12 +7410,14 @@ function typingDictOnEvent(o) {
     const proc=pinProc;
     return Promise.resolve(proofBadgeHere('Space → '+to,'info',4000)).then(shown=>{
       if(shown && typeof o.k==='string' && /^-?\d+$/.test(o.k) && pinProc===proc)
-        return pinCall('typingdictshown',{key:o.k});
+        { typingDictStat.shown++; return pinCall('typingdictshown',{key:o.k}); }
     }).catch(()=>{});
   }
-  if(event==='accept') {proofBadgeHere('✓ '+to,'ok',900);if(table==='words') {typingDictStat.wordAccepts++;return;} }
+  if(event==='dismiss') typingDictStat.dismissed++;
+  if(event==='undo') typingDictStat.undone++;
+  if(event==='accept') {typingDictStat.accepted++;proofBadgeHere('✓ '+to,'ok',900);if(table==='words') {typingDictStat.wordAccepts++;return;} }
   if(event==='dismiss' && table==='words') {typingDictStat.wordDismiss++;return;}
-  if(event==='applied') {if(!['b','enter'].includes(o.k)) return;proofBadgeHere('✓ Tự sửa: '+to+(o.k==='b'?' · Backspace để hoàn tác':''),'ok',o.k==='b'?3000:1500);}
+  if(event==='applied') {if(!['b','enter'].includes(o.k)) return;typingDictStat.autoApplied++;proofBadgeHere('✓ Tự sửa: '+to+(o.k==='b'?' · Backspace để hoàn tác':''),'ok',o.k==='b'?3000:1500);}
   if(event==='undo') {proofBadgeHere('↶ Đã giữ chữ gốc','info',1500);if(table==='words') return;}
   typingDictScoreAndLearn(event==='applied'?'auto-hit':event,[p]);
 }
@@ -8027,9 +8240,12 @@ function accReviewAfterDelivery(r, delivered) {
       if (a.ok || a.reason === 'stale-review') return;
       if (a.reason === 'draft-edited') {
         // [P3] Người dùng chốt 2026-11-24: tự sửa trong đoạn nháp → KHÔNG hủy âm thầm; bỏ tự thay, hiện thẻ gọn
-        // (Sao chép / Thay đoạn), thẻ vẫn tự tắt 20 s (dừng đếm khi rê chuột).
+        // (Thay / Giữ bản nháp), thẻ vẫn tự tắt 20 s (dừng đếm khi rê chuột).
         accReviewApplyStat.autoCancel++;
         log('acc review auto skip draft-edited');
+      }
+      if ((a.reason === 'not-focused' || a.reason === 'user-typing') && r.anchor) {
+        accReviewScheduleBgRetry(r);
       }
       accReviewShowNext();
       if (accReviewCurrent === r) accReviewShow(r, accReviewApplyNote(a.reason));
@@ -8077,14 +8293,29 @@ function accReviewLearnNote(entry) {
   return parts.length ? ' · Đã lưu ' + parts.join(' và ') : '';
 }
 
+function accReviewScheduleBgRetry(r) {
+  if (!r || r.bgRetryTimer || !r.anchor) return;
+  const tick = async () => {
+    r.bgRetryTimer = null;
+    if (accIsPrivate() || !accReviewQueue.includes(r) || r.status !== 'ready' || !r.anchor || Date.now() >= r.expiresAt) return;
+    const a = await accReviewApply(r, { auto: true });
+    if (a.ok || a.reason === 'stale-review') return;
+    if ((a.reason === 'not-focused' || a.reason === 'user-typing') && r.anchor && accReviewQueue.includes(r) && r.status === 'ready' && Date.now() < r.expiresAt) {
+      r.bgRetryTimer = setTimeout(() => { void tick(); }, 800);
+      r.bgRetryTimer.unref();
+    }
+  };
+  r.bgRetryTimer = setTimeout(() => { void tick(); }, 800);
+  r.bgRetryTimer.unref();
+}
 function accReviewApplyNote(reason) {
-  if (reason === 'anchor-unavailable') return 'Không còn giữ được ô đích. Bấm Sao chép rồi dán.';
-  if (reason === 'field-changed') return 'Ô đã thay đổi; không ghi đè. Bấm sao chép rồi tự chọn đoạn cần thay.';
-  if (reason === 'write-not-applied') return 'Ô không nhận chữ thay (đã giữ nguyên). Bấm Sao chép rồi dán.';
-  if (reason === 'not-focused') return 'Ô đích không còn được chọn nên chưa tự thay · bấm Thay đoạn hoặc Sao chép.';
-  if (reason === 'user-typing') return 'Bạn đang gõ nên chưa tự thay · bấm Thay đoạn khi xong, hoặc Sao chép.';
-  if (reason === 'draft-edited') return 'Bạn đã sửa trong đoạn nháp nên chưa tự thay · Thay đoạn sẽ ghi đè chỗ vừa sửa, hoặc Sao chép.';
-  return 'Chưa xác nhận thay được đoạn. Kiểm tra ô trước; có thể sao chép để dán thủ công.';
+  if (reason === 'anchor-unavailable') return 'Không còn giữ được ô đích.';
+  if (reason === 'field-changed') return 'Ô đã thay đổi; không tự ghi đè.';
+  if (reason === 'write-not-applied') return 'Ô chưa nhận chữ thay (đã giữ nguyên). Bấm Thay để thử lại.';
+  if (reason === 'not-focused') return 'Đang ở ngoài ô đích · bấm Thay ngay hoặc quay lại ô để tự thay.';
+  if (reason === 'user-typing') return 'Bạn đang gõ nên chưa tự thay · sẽ tự thay khi ngừng gõ hoặc bấm Thay.';
+  if (reason === 'draft-edited') return 'Bạn đã sửa trong đoạn nháp nên chưa tự thay · bấm Thay nếu muốn ghi đè.';
+  return 'Chưa xác nhận thay được đoạn. Bấm Thay để thử lại.';
 }
 // opts.auto: Muse vừa về; chỉ thay khi ô ghim còn đang được chọn (worker không giành focus).
 async function accReviewApply(r, opts = {}) {
@@ -8201,8 +8432,20 @@ function pinStart() {
           continue;
         }
         if (o.event === 'typing-proofread') {
-          if (p === pinProc && typingManualAvailable() && Number.isSafeInteger(o.revision))
+          // [TYPING-TRIGGER] Ghi NGUON kich hoat (double-space/copilot + ly do worker) cho moi lan bam, ke ca
+          // cac nhanh im lang (Rieng tu / thieu khoa / dang ban). Truoc day phim bam vao luc ban khong de lai
+          // dong log nao ngoai `typing manual busy` chung chung.
+          if (p === pinProc) typingLastTrigger = { shortcut: String(o.shortcut || 'double-space'), why: String(o.reason || ''), at: Date.now() };
+          // [FIX-SPACE2-SEQ0] revision === 0 chi la su kien chan doan (Space2 down / focus-lost), KHONG phai
+          // gesture co pendingManualKey -> khong goi typingManualProofread("0") de tranh bao oan "! Không đọc được ô này".
+          if (p === pinProc && Number.isSafeInteger(o.revision) && o.revision === 0) {
+            log('typing manual pre-trigger', String(o.shortcut || 'double-space'), 'why', String(o.reason || ''));
+            continue;
+          }
+          if (p === pinProc && typingManualAvailable() && Number.isSafeInteger(o.revision) && o.revision > 0)
             void typingManualProofread(String(o.revision));
+          else if (p === pinProc) log('typing manual trigger', (typingLastTrigger || {}).shortcut || 'double-space', 'ignored',
+            accIsPrivate() ? 'private' : (typingEngine() === 'muse' ? 'muse' : 'no-key'));
           continue;
         }
         if (o.event === 'typing-ime-toggle') {
@@ -8213,6 +8456,7 @@ function pinStart() {
           continue;
         }
         if (o.event === 'typing-key') {
+          if (p === pinProc) museTypingWarm(Date.now());
           if (p === pinProc && typingCanWatch()) {
             typingHealth.keySignals++;
             typingWake(55);
@@ -8623,6 +8867,12 @@ let typingObserving = false;
 let typingProfileChanging = false;
 let typingRequests = 0;
 let typingRetryAfter = 0;
+// [TYPING-TRIGGER] Cooldown RIENG cho sửa câu theo phím (Space×2/Copilot). Không dùng chung với
+// `typingRetryAfter` của sửa cụm tự động: một lần Gemini 429 lúc gõ tự động từng chặn luôn phím Space×2
+// thêm nhiều giây mà log chỉ ghi chung một lý do. Chỉ áp cho engine Gemini; Muse có cờ `museRetryAfter`.
+let typingManualRetryAfter = 0;
+let museRetryAfter = 0;
+let typingLastTrigger = null;
 let typingLastRequestAt = -Infinity;
 let typingRateLimitStreak = 0;
 const TYPING_REQUEST_GAP_MS = 1250;
@@ -8687,6 +8937,8 @@ function typingEngine() {
   if (cs.provider === 'groq' && typingGroqReady()) return 'groq';
   return cs.provider === 'gemini' || cs.encryptedKey ? 'gemini' : 'muse';
 }
+// [TYPING-TRIGGER] Ly do worker bao (`event.reason`) duoc giu o day de log dung luc bam phim, khong
+// phai luc worker doc scope lan cuoi. Khong chua noi dung o/ten app.
 function typingManualAvailable() {
   if (accIsPrivate()) return false;
   const engine = typingEngine();
@@ -8702,19 +8954,24 @@ function normalizeTypingShortcut(value) {
   const tokens = value.split('+');
   const numeric = /^\d+(?:\+\d+)*$/.test(value);
   if (tokens.length > 3) return null;
+  // [FIX-MOUSE-B] Chuot giua/4/5: recorder va mic layer dung VK that 4/5/6; ma gia cu 4098/4099/4100
+  // duoc doi ve cung VK de khong bi coi la "khong hop le" roi reset ve mac dinh.
+  const mouseAlias = { 4098: 4, 4099: 5, 4100: 6 };
   const codes = tokens.map(key => {
-    if (numeric) return Number(key);
+    if (numeric) return mouseAlias[Number(key)] || Number(key);
     if (/^F(?:[1-9]|1[0-2])$/.test(key)) return 111 + Number(key.slice(1));
     return /^[A-Z0-9]$/.test(key) ? key.charCodeAt(0) : named[key];
   });
-  const isModifier = key => key === 91 || key === 92 || (key >= 160 && key <= 165);
+  // 16/17/18 (generic Shift/Ctrl/Alt) vẫn tới từ cấu hình cũ và từ lớp mic; nhận chúng để
+  // chord "17+5" (Ctrl + chuột 4) không bị coi là không hợp lệ rồi reset về mặc định.
+  const isModifier = key => key === 91 || key === 92 || (key >= 160 && key <= 165) || key === 16 || key === 17 || key === 18;
   const hasWin = codes.some(key => key === 91 || key === 92);
-  const hasShift = codes.some(key => key === 160 || key === 161);
+  const hasShift = codes.some(key => key === 16 || key === 160 || key === 161);
   if (hasWin && hasShift) {
     if (codes.length === 2) return null;
     if (codes.length === 3 && codes.includes(134)) return COPILOT_TYPING_SHORTCUT;
   }
-  const isMouse = key => key >= 4098 && key <= 4100;
+  const isMouse = key => key >= 4 && key <= 6;
   const allowed = key => isModifier(key) || isMouse(key) || [8, 9, 13, 19, 20, 27].includes(key) ||
     [[32, 40], [45, 57], [65, 90], [96, 135], [186, 192], [219, 222]].some(([lo, hi]) => key >= lo && key <= hi);
   if (new Set(codes).size !== codes.length || !codes.every(allowed) ||
@@ -9179,11 +9436,29 @@ async function typingObserve() {
     typingSchedule(active ? 115 : typingManualAvailable() || localKeyboardOn ? typingIdlePollMs() : 2200);
   }
 }
-function typingEligible(text) {
-  return inlineUsable(text, 1) &&
-    !/(?:[\w.+-]+@[\w.-]+|[$<>]|(?:^|\s)(?:api[_-]?key|token|secret|password)\s*[:=])/i.test(text);
+// [MANUAL-ELIGIBLE] Space x2 is an explicit user action: only real secrets / credentials are refused.
+// A bare "$" "<" ">" used to be enough to silently drop a whole long segment (report/markdown text),
+// which surfaced as the misleading "! Ô quá ngắn". Classify instead, so the pill says the real reason.
+function typingEligibility(text) {
+  if (typeof text !== 'string') return { ok: false, why: 'unreadable' };
+  const trimmed = text.trim();
+  if (!trimmed.length) return { ok: false, why: 'too-short' };
+  if (trimmed.length <= 2) return { ok: false, why: 'too-short' };
+  if (!/\p{L}/u.test(trimmed)) return { ok: false, why: 'no-letters' };
+  if (/(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAIza[\w-]{30,}|\bsk-[\w-]{20,}|\bBearer\s+[\w.-]{16,}|[\w.+-]+@[\w-]+\.[\w.-]+|(?:^|\s)(?:api[_-]?key|access[_-]?token|secret|password)\s*[:=])/i.test(text))
+    return { ok: false, why: 'sensitive' };
+  return { ok: true, why: null };
 }
-function typingFold(text) {
+function typingEligible(text) {
+  return typingEligibility(text).ok;
+}
+function typingIneligibleBadge(why, text) {
+  const n = typeof text === 'string' ? text.trim().length : 0;
+  if (why === 'too-short') return n ? '! Đoạn chỉ ' + n + ' ký tự, chưa đủ để sửa' : '! Ô đang trống';
+  if (why === 'no-letters') return '! Đoạn này không có chữ để sửa';
+  if (why === 'sensitive') return '! Đoạn có khóa/mật khẩu, không gửi AI';
+  return '! Không đọc được đoạn trong ô — bấm lại';
+}function typingFold(text) {
   return text.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/gi, 'd').toLowerCase()
     .replace(/[\p{P}\s]+/gu, ' ').trim();
 }
@@ -9609,9 +9884,11 @@ async function proofBadge(text, tone = 'info', duration = 2200, anchor = undefin
     if (epoch !== proofBadgeEpoch || win.isDestroyed()) return;
     const [bg, fg] = PROOF_BADGE_TONES[tone] || PROOF_BADGE_TONES.info;
     const width = await win.webContents.executeJavaScript('(()=>{const b=document.getElementById("b");b.textContent=' + JSON.stringify(text) +
-      ';b.style.background=' + JSON.stringify(bg) + ';b.style.color=' + JSON.stringify(fg) + ';return Math.ceil(b.getBoundingClientRect().width)})()');
+      ';b.style.background=' + JSON.stringify(bg) + ';b.style.color=' + JSON.stringify(fg) +
+      ';b.style.maxWidth="none";return Math.ceil(Math.max(b.getBoundingClientRect().width,b.scrollWidth))})()');
     if (epoch !== proofBadgeEpoch || win.isDestroyed()) return;
-    const w = Math.min(360, Math.max(80, width + 2)), h = 30;
+    // [PILL-WIDTH] Measure without the 220px window clamp, then widen enough that the text is never cut.
+    const w = Math.min(460, Math.max(80, width + 2)), h = 30;
     let x, y;
     if (a && a.fw > 0 && a.fh > 0) {
       // Physical-pixel field rectangle from UI Automation -> DIP. Prefer just above the field's right edge.
@@ -9710,6 +9987,8 @@ async function typingManualProofread(key) {
   if (!typingManualJobs.length) proofBadgeAnchor = null;
   const engine = typingEngine();
   const engineName = engine === 'muse' ? 'Muse' : engine === 'groq' ? 'Groq' : 'Gemini';
+  const trigger = (typingLastTrigger && Date.now() - typingLastTrigger.at < 5000 ? typingLastTrigger : null);
+  log('typing manual trigger', trigger ? trigger.shortcut : 'key', 'seq', String(key).slice(-6), 'engine', engine, 'why', (trigger && trigger.why) || '-');
   if (accIsPrivate()) { typingManualHealth.reason = 'private'; return notify('Chế độ Riêng tư đang chặn ' + engineName + '.'); }
   let ran = engineName, ranWhy = '';
   const config = { ...getCorrectionSettings(), provider: engine, onEngine: (r, w) => { ran = r || engineName; ranWhy = w || ''; } };
@@ -9718,12 +9997,21 @@ async function typingManualProofread(key) {
     typingManualHealth.reason = 'key-required';
     return notify(engine === 'groq' ? 'Hãy lưu khóa API Groq trong Cài đặt.' : 'Hãy lưu khóa API Gemini trong Cài đặt.');
   }
-  if (inlineSession?.working || inlineFlight) { log('typing manual busy'); return notify('✎ Vẫn đang sửa lần trước…', 'busy'); }
+  // [TYPING-TRIGGER] Bam phim la y dinh RO RANG cua nguoi dung: luot sua cau tu dong dang chay bi bo
+  // (khong con "im lang" vi typing manual busy). Luot Space×2 dang xep hang van duoc noi tiep.
+  if (inlineSession?.working || inlineFlight) {
+    typingRequestController?.abort();
+    inlineStop();
+    log('typing manual superseded automatic', inlineSession?.snap ? 'inline' : 'flight');
+  }
   if (typingManualJobs.length >= TYPING_MANUAL_QUEUE_MAX) {
     log('typing manual busy queue', typingManualJobs.length);
     return notify('✎ Đang chờ sửa ' + typingManualJobs.length + ' đoạn, chờ chút…', 'busy');
   }
-  if (engine !== 'muse' && Date.now() < typingRetryAfter) return notify('! ' + engineName + ' đang giới hạn, thử lại sau');
+  if (engine !== 'muse' && Date.now() < typingManualRetryAfter)
+    return notify('! ' + engineName + ' đang giới hạn, thử lại sau ' + Math.ceil((typingManualRetryAfter - Date.now()) / 1000) + ' s');
+  if (engine === 'muse' && Date.now() < museRetryAfter)
+    return notify('! Muse đang giới hạn, thử lại sau ' + Math.ceil((museRetryAfter - Date.now()) / 1000) + ' s');
   typingManualHealth.reason = 'reading';
   typingManualHealth.why = null;
   // Queue, not parallel: a press while an earlier segment is still out waits for it to finish.
@@ -9765,7 +10053,13 @@ async function typingManualProofread(key) {
           void proofBadge('✎ ' + engineName + ' đang sửa…', 'busy', engine === 'muse' ? 26000 : 16000);
           busyBadge = proofBadgeEpoch;
         }
-        if (!typingEligible(text)) { typingManualHealth.reason = 'filtered-input'; return notify('! Ô quá ngắn hoặc có dữ liệu nhạy cảm'); }
+        if (!typingEligible(text)) {
+          const elig = typingEligibility(text);
+          typingManualHealth.reason = 'filtered-input';
+          typingManualHealth.why = elig.why || 'unreadable';
+          log('typing manual ineligible', elig.why || 'unreadable', 'len', text.length, 'mode java');
+          return notify(typingIneligibleBadge(elig.why, text));
+        }
         // [JB-TAIL] Only send what was typed after the text we already corrected in this field.
         let sendText = text, prefixOut = '';
         {
@@ -9883,8 +10177,11 @@ async function typingManualProofread(key) {
       busyBadge = proofBadgeEpoch;
     }
     if (!typingEligible(snap.text)) {
+      const elig = typingEligibility(snap.text);
       typingManualHealth.reason = 'filtered-input';
-      return notify('! Ô quá ngắn hoặc có dữ liệu nhạy cảm');
+      typingManualHealth.why = elig.why || 'unreadable';
+      log('typing manual ineligible', elig.why || 'unreadable', 'len', snap.text.length);
+      return notify(typingIneligibleBadge(elig.why, snap.text));
     }
     if (previous) {
       await previous.done;
@@ -9966,9 +10263,12 @@ async function typingManualProofread(key) {
       typingManualHealth.reason = 'unavailable';
       if (error.message === 'gemini-http-429') {
         typingManualHealth.reason = 'rate-limited';
-        typingRetryAfter = Date.now() + Math.max(8000, error.retryAfterMs || 0);
+        // [TYPING-TRIGGER] Chi gioi han duong phim (Gemini), khong chan sua cum tu dong bang cung mot moc.
+        typingManualRetryAfter = Date.now() + Math.max(8000, error.retryAfterMs || 0);
         return notify('! Gemini đang giới hạn, thử lại sau');
       }
+      if (error && (error.museClass === 'MUSE_REFUSAL' || error.museClass === 'PARSE_FALLBACK'))
+        museRetryAfter = Date.now() + 6000;
       // [FIX-CONN] Phan loai loi thay vi luon "Loi ket noi". Log chi ghi ma loi; JSON.parse loi co the
       // chua doan tra loi nen chi ghi ten loi.
       const message = String(error && error.message || error);
@@ -10283,6 +10583,7 @@ function accToggleMode() {
     if (next === 'accurate') prefs.accAutoFix = true; // QD-STARTUP-NOFIX: chinh xac ma autoFix off thi Muse khong sua gi
     storeSave();
     if (next === 'private') accPrivateCleanup();
+    else typingDictScheduleSync(0);
     void radialSync();
     log('acc mode toggle', next);
     monEmit('mode', { why: next, mode: next });
@@ -10296,6 +10597,7 @@ function accToggleMode() {
 // Rieng tu: khong de lai cua so Muse (websocket toi metaaivm.com), phien chua go, snap hay
 // overlay. Chay ca khi nguoi dung dao mode bang POST /muse/prefs lan bang Ctrl+Alt+M.
 function accPrivateCleanup() {
+  museTypingAt = museWarmCheckAt = 0;
   typingStop();
   inlineStop();
   cancelGeminiRequests();
@@ -10435,9 +10737,11 @@ function accDefPump() {
         if (s.review.entry) s.review.entry.reviewDelivered = r.delivered && r.way !== 'clipboard';
         if (r.delivered && s.review.entry && !s.review.entry.done && !s.review.background
             && !accIsPrivate() && (!accReviewCurrent || accReviewCurrent.status !== 'ready')) {
+          // [AI-SHIMMER] Pill giữ trạng thái rõ: "Đang sửa… <provider>" + vệt sáng chạy trên pill
+          // (giao diện overlay vẽ animation theo pha 'muse') cho tới khi bản sửa về.
           accOverlaySend({ phase: 'muse', engine: s.review.entry.engine, text: s.asr,
             note: (r.way === 'clipboard' ? 'Bản nháp ở clipboard · ' : 'Đã gõ bản nháp · ')
-              + s.review.entry.engine + ' đang xử lý · Ctrl+Alt+X để huỷ' }, 175000);
+              + 'Đang sửa bằng ' + s.review.entry.engine + ' · Ctrl+Alt+X để huỷ' }, 175000);
         }
         accReviewAfterDelivery(s.review, r);
       } else if (r.delivered && r.way !== 'clipboard' && s.snap) {
@@ -10503,6 +10807,11 @@ font-weight:700;display:none;align-items:center;justify-content:center;flex:0 0 
 #h::after{content:"";width:7px;height:7px;border-radius:50%;background:#18a558;flex:0 0 7px}
 #card.p-draft #h::after,#card.p-waiting #h::after{background:#0a84ff}
 #card.p-muse #h::after,#card.p-typing #h::after{background:#a550a7}
+#card.p-muse{position:relative;overflow:hidden}
+#card.p-muse::before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+background:linear-gradient(105deg,transparent 32%,rgb(255 255 255 / .55) 47%,rgb(150 214 255 / .38) 54%,transparent 68%);
+background-size:260% 100%;animation:miti-shimmer 1.35s linear infinite}
+@keyframes miti-shimmer{from{background-position:160% 0}to{background-position:-70% 0}}
 #card.warn #h::after{background:#ff6c4c}
 #card.review #h::after{background:#a550a7}
 #t{white-space:pre-wrap;word-break:break-word;font-size:13.5px;line-height:1.48;font-weight:500;color:#1a1a1a;max-height:84px;overflow:hidden}
@@ -10578,7 +10887,7 @@ button:hover:not(:disabled){background:#fff;color:#151c2d}
 #card.review #actions button{flex:1 1 auto;min-height:27px;padding:4px 8px;font-size:11.5px}
 #card.review #actions #dismiss,#card.review #actions #next{flex:0 0 auto}
 #card.review #appearance,#card.review #close-card{width:23px;height:23px;font-size:15px}
-@media(prefers-reduced-motion:reduce){#card{transition:none}}
+@media(prefers-reduced-motion:reduce){#card{transition:none}#card.p-muse::before{animation:none;background-position:50% 0}}
 </style></head><body><div id="card"><div id="h"><img id="lg" alt=""><div id="lgm">M</div><div id="k"></div><button id="appearance" type="button" title="Chỉnh độ trong suốt" aria-label="Chỉnh độ trong suốt" aria-expanded="false">◐</button><button id="close-card" type="button" title="Đóng gợi ý" aria-label="Đóng gợi ý">×</button></div><label id="appearance-settings" hidden>Độ trong suốt <input id="transparency" type="range" min="0" max="55" step="1" aria-label="Độ trong suốt"><output id="transparency-value" for="transparency"></output></label><div id="t"></div><div id="m"></div></div>
 <script>
 (function(){
@@ -10606,8 +10915,8 @@ slider.onchange=function(){if(reviewId)document.title='miti-overlay:transparency
 c.onmouseenter=function(){if(reviewId)document.title='miti-overlay:hover:1:'+(++actionSeq);};
 c.onmouseleave=function(){document.title='miti-overlay:hover:0:'+(++actionSeq);};
 document.getElementById('close-card').onclick=function(){if(reviewId)document.title='miti-review:dismiss:'+reviewId+':'+(++actionSeq);};
-['apply','copy','dismiss','next'].forEach(function(action){var b=document.createElement('button');b.id=action;
-b.textContent=action==='apply'?'Thay đoạn':action==='copy'?'Sao chép bản sửa':action==='dismiss'?'Giữ bản nháp':'Lượt khác';
+['apply','dismiss','next'].forEach(function(action){var b=document.createElement('button');b.id=action;
+b.textContent=action==='apply'?'Thay':action==='dismiss'?'Giữ bản nháp':'Lượt khác';
 b.onclick=function(){if(reviewId)document.title='miti-review:'+action+':'+reviewId+':'+(++actionSeq);};actions.appendChild(b);});
 var LOGO=__LOGO_JSON__;
 var museLogo=typeof LOGO==='string'&&LOGO.slice(0,11)==='data:image/';
@@ -10623,8 +10932,9 @@ window.__acc=function(s){
   reviewId=id;
   if(settings.hidden&&Number.isInteger(s.transparency))transparency(s.transparency);
   draft.textContent=s.phase==='review'?String(s.draft||''):'';
-  actions.children[0].disabled=!s.canApply;
-  actions.children[3].disabled=!s.canNext;
+  var applyBtn=document.getElementById('apply'),nextBtn=document.getElementById('next');
+  if(applyBtn)applyBtn.disabled=!s.canApply;
+  if(nextBtn)nextBtn.disabled=!s.canNext;
   cap.textContent=s.draftLabel||'Bản nháp đã giao';
   changes.textContent='';
   var hasDiff=false;
@@ -10666,7 +10976,7 @@ window.__acc=function(s){
   lg.className=showMuseLogo?'on':'';
   lgm.className=showMuseLogo?'':'on';
   lgm.textContent=engine==='Gemini'?'G':engine==='Muse'?'M':'Mi';
-  var title=engine==='Gemini'&&ph==='muse'?'Gemini đang sửa…':
+  var title=ph==='muse'?'Đang sửa… '+engine:
     engine&&ph==='review'?'Bản sửa của '+engine+(s.engineNote?' ('+s.engineNote+')':''):(L[ph]||'MiTi');
   k.textContent=title+(s.context?' · '+s.context:'');
   t.textContent=String(s.text||'');
@@ -12985,7 +13295,10 @@ const server = http.createServer(async (req, res) => {
           engine: typingEngine(), engineSaved: typingEngineSaved || null,
           mode: typingIsEnabled() ? 'automatic' : 'manual',
           shortcuts: typingShortcuts.slice(), doubleSpaceMs: typingDoubleSpaceMs,
-          retryInMs: Math.max(0, typingRetryAfter - Date.now()), manual: { ...typingManualHealth } },
+          retryInMs: Math.max(0, typingRetryAfter - Date.now()),
+          manualRetryInMs: Math.max(0, typingManualRetryAfter - Date.now()), museRetryInMs: Math.max(0, museRetryAfter - Date.now()),
+          lastTrigger: typingLastTrigger ? { shortcut: typingLastTrigger.shortcut, why: typingLastTrigger.why } : null,
+          manual: { ...typingManualHealth } },
         warm: accWarmStatus(),
         monitor: { open: monIsOpen(), chat: monChat, events: monRing.seq },
         // MUSECORE: cua so Muse phai luon an; so do chang cua luot sua gan nhat (khong co chu).
@@ -13376,6 +13689,7 @@ const server = http.createServer(async (req, res) => {
       // Chuyen sang Rieng tu: dong cua so Muse de khong con websocket nao toi metaaivm.com,
       // huy phien dang xep hang TRUOC khi dung worker, an overlay.
       if (accIsPrivate()) accPrivateCleanup();
+      else if (mode0 !== accModeOf(storeGet().prefs)) typingDictScheduleSync(0);
       void radialSync();
       return json(res, storeGet().prefs);
     }
@@ -13916,14 +14230,15 @@ async function handleDictation(rq, extras = {}) {
     const isDef = !!deferredId;
     const textForCount = formattedText || asrText;
     const numWords = textForCount ? textForCount.trim().split(/\s+/).filter(Boolean).length : 0;
-    try {
+    // [HIST-CLEAN] Riêng tư / phiên bị cổng im lặng chặn / không có chữ: không ghi lịch sử.
+    if (numWords > 0 && !accIsPrivate()) try {
       standaloneHooks.db.insertHistory({
         transcriptEntityId: historyId,
         asrText,
         formattedText: isDef ? asrText : formattedText,
         pastedText: isDef ? null : (body.status === 'formatted' ? formattedText : null),
         timestamp: new Date().toISOString(),
-        audio: extras.wavBuffer || null,
+        audio: null,
         status: isDef ? 'raw_transcript' : (body.status || 'formatted'),
         app: extras.appName || (rq && rq.context && rq.context.app && rq.context.app.name) || null,
         url: extras.appUrl || (rq && rq.context && rq.context.app && rq.context.app.url) || null,
@@ -13940,6 +14255,9 @@ async function handleDictation(rq, extras = {}) {
         usedFallbackAsr: false,
         needsUploading: 0,
       });
+      // [HIST-CAP] Lịch sử chỉ giữ 30 mục gần nhất; âm thanh không lưu vào SQLite.
+      const trimmed = standaloneHooks.db.trimHistory(30);
+      if (trimmed) log('db history trim', trimmed);
       storeRev++;
       if (typeof standaloneHooks.onHistoryUpdate === 'function') standaloneHooks.onHistoryUpdate();
     } catch (e) { log('db insertHistory fail', String((e && e.message) || e)); }
@@ -13987,8 +14305,12 @@ function startBackend(hooks = {}) {
   setTimeout(() => accKeysInstall(), 15000).unref?.();
   museRenewTimer = setInterval(() => {
     if (accIsPrivate() || getCorrectionSettings().provider !== 'muse') return;
-    void museHttpRenewAndWake({ wake: false });
-  }, 25 * 60000);
+    const active = Date.now() - museTypingAt < 10 * 60000;
+    if (active && !isMuseReady() && museNoiseEnabled() && !noisePending)
+      void museColdStartWake().catch(() => {});
+    else if (active || Date.now() - museHttpRenewAt >= 25 * 60000)
+      void museHttpRenewAndWake({ wake: false });
+  }, 5 * 60000);
   if (museRenewTimer && museRenewTimer.unref) museRenewTimer.unref();
   // [FIX-MUSE-PROBE] Mo app lai voi cookie con han trong partition `persist:muse` -> badge footer
   // phai hien "da dang nhap" ngay, khong phai bam "Kiem tra ket noi". Chi doc cookie (khong mo cua so,
@@ -14002,9 +14324,9 @@ function startBackend(hooks = {}) {
   }, 2500).unref?.();
   function museStartupWarm() {
     if (accIsPrivate() || getCorrectionSettings().provider !== 'muse' || Date.now() - lastMuseUse < 60000 || museBusy()) return;
-    if (museNoiseEnabled()) askMuseNoise(null).catch(e => log('noise warm failed', e.message));
+    if (museNoiseEnabled()) museColdStartWake().catch(() => {});
   }
-  setTimeout(museStartupWarm, 45000).unref?.();
+  setTimeout(museStartupWarm, 12000).unref?.();
 }
 
 async function stopBackendGraceful() {
@@ -14269,9 +14591,15 @@ function dictPoints(item) {
   let aiFixCount = 0, hits = 0, undone = 0, dismissed = 0;
   for (const p of pool) { const f = typingDictFields(p); aiFixCount += f.aiFixCount; hits += f.hits; undone += f.undone; dismissed += f.dismissed; }
   const used = Number((item && (item.frequencyUsed ?? item.frequency_used)) || 0);
-  const score = Number((typingDictFields({ aiFixCount, hits, undone, dismissed }).score) || 0);
-  const auto = typingDictTier(typingDictFields({ aiFixCount, hits, undone, dismissed }), blocks);
-  return { phrase: item && (item.phrase || item.word), score: Math.round(score * 100) / 100, tier: auto ? 'auto' : 'suggest',
+
+  // [MANUAL-PAIR] A user-forced pair (both sides) is auto regardless of learned score; show its real points too.
+  const repl = norm(item && item.replacement);
+  const forcedPair = pool.find(p => p.force === true && p.enabled !== false && (!repl || norm(p.to) === repl));
+  const rawScore = pool.reduce((m, p) => Math.max(m, TD_INT(p.score)), 0);
+  const auto = pool.some(p => !p.rejected && !p.typingOff && p.enabled !== false && (!repl || norm(p.to) === repl)
+    && typingDictTier(typingDictFields(p), typingDictBlocked(p, s), p));
+  const points = Math.round(rawScore * 100) / 100;
+  return { phrase: item && (item.phrase || item.word), score: points, tier: auto ? 'auto' : 'suggest', manual: !!forcedPair,
     used, aiFixCount, hits, undone, dismissed, blocked: !!blocks, promotions: Math.max(0, hits + aiFixCount - undone - dismissed) };
 }
 // >>> HISTORY_TAB
@@ -14307,6 +14635,11 @@ Object.assign(module.exports, {
   speechSelfTest,
   workerLogTail,
   dictPoints,
+  typingEligibility,
+  typingIneligibleBadge,
+  typingDictManualPair,
+  typingDictTables,
+  isValidVietnameseWord,
   writingSettingsPublic,
   writingSettingsSave,
   typingDictSnapshot,

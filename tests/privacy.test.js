@@ -295,8 +295,11 @@ test('privacy: accMode=private sends 0 network bytes across Muse, Gemini, Groq, 
   assert.equal(show.body.shown, false);
   assert.equal(h.windows.length, 0);
 
-  // /llm/dictation even with Groq configured + Gemini key + Muse provider -> 0 outbound calls
-  const pcm = Buffer.alloc(6400, 1).toString('base64');
+  // /llm/dictation even with Groq configured + Gemini key + Muse provider -> 0 outbound calls.
+  // Bug B: cong im lang loai buffer im; dung 1 s song 440 Hz (bien do 0.3) de di qua cong cuc bo.
+  const tone = Buffer.alloc(16000 * 2);
+  for (let i = 0; i < 16000; i++) tone.writeInt16LE(Math.round(0.3 * 32767 * Math.sin(2 * Math.PI * 440 * i / 16000)), i * 2);
+  const pcm = tone.toString('base64');
   const dict = await h.request('POST', '/llm/dictation', {
     request: {
       language: 'vi',

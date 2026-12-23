@@ -217,6 +217,45 @@ test('readiness follows successful subscribe/reply, idle disconnect, errors and 
   assert.equal(h.bridge.isReady(), false);
 });
 
+test('[NOISE-FIRST-WATCHDOG] firstTokenMs/reusedFirstMs forwarded; a reused ack-then-silence marks the session dirty and the next turn sends fresh', async () => {
+  const h = harness();
+  const p = h.bridge.ask({ configPath: 'c', cookies: {}, prompt: 't', privateMode: () => false, timeoutMs: 60000, replyMs: 20000 });
+  assert.equal(h.sent[0].firstTokenMs, 4000, 'fresh channel waits FIRST_TOKEN_MS');
+  assert.equal(h.sent[0].reusedFirstMs, 2000, 'reused channel is reaped after 2 s');
+  assert.equal(h.sent[0].fresh, undefined);
+  // Worker: reused channel, ack then no event -> timeout with reused:true, events 0.
+  h.reply({ id: h.sent[0].id, ok: true, text: '', reused: false });
+  await p;
+  const q = h.bridge.ask({ configPath: 'c', cookies: {}, prompt: 't', privateMode: () => false, timeoutMs: 60000, replyMs: 20000 });
+  h.reply({ id: h.sent[1].id, stage: 'ack', ms: 320 });
+  h.reply({ id: h.sent[1].id, ok: false, error: 'TimeoutError', code: 'timeout', stage: 'ack', ackMs: 320, reused: true, events: 0 });
+  await assert.rejects(q, (e) => e.noiseCode === 'timeout' && e.reused === true && e.events === 0 && e.ackMs === 320);
+  const r = h.bridge.ask({ configPath: 'c', cookies: {}, prompt: 't', privateMode: () => false, timeoutMs: 60000, replyMs: 20000 });
+  assert.equal(h.sent[2].fresh, true, 'next turn must not reuse the bad channel');
+  h.reply({ id: h.sent[2].id, ok: true, text: 'x', reused: false });
+  await r;
+  const s = h.bridge.ask({ configPath: 'c', cookies: {}, prompt: 't', privateMode: () => false, timeoutMs: 60000, replyMs: 20000 });
+  assert.equal(h.sent[3].fresh, undefined, 'a clean new connection clears dirty');
+  h.reply({ id: h.sent[3].id, ok: true, text: 'y', reused: true });
+  await s;
+  h.bridge.close();
+});
+
+test('[NOISE-FIRST-WATCHDOG] a channel that answered is not marked dirty on a later stall', async () => {
+  const h = harness();
+  const p = h.bridge.ask({ configPath: 'c', cookies: {}, prompt: 't', privateMode: () => false, timeoutMs: 60000, replyMs: 20000 });
+  h.reply({ id: h.sent[0].id, ok: true, text: 'x', reused: true });
+  await p;
+  const q = h.bridge.ask({ configPath: 'c', cookies: {}, prompt: 't', privateMode: () => false, timeoutMs: 60000, replyMs: 20000 });
+  h.reply({ id: h.sent[1].id, ok: false, error: 'TimeoutError', code: 'timeout', stage: 'ack', ackMs: 9000, reused: true, events: 3 });
+  await assert.rejects(q);
+  const r = h.bridge.ask({ configPath: 'c', cookies: {}, prompt: 't', privateMode: () => false, timeoutMs: 60000, replyMs: 20000 });
+  assert.equal(h.sent[2].fresh, undefined, 'events were received: keep the live session');
+  h.reply({ id: h.sent[2].id, ok: true, text: 'z', reused: true });
+  await r;
+  h.bridge.close();
+});
+
 test('worker code/connectMs/ackMs forwarded on error; connectMs/events kept on success', async () => {
   const h = harness();
   const p = h.ask();

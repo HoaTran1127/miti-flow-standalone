@@ -10,6 +10,7 @@ from pathlib import Path
 os.environ['MITI_NOISE_WORKER_NOMAIN'] = '1'
 spec = importlib.util.spec_from_file_location('w', Path(__file__).resolve().parents[1] / '..' / 'src' / 'workers' / 'muse-noise-worker.py')
 w = importlib.util.module_from_spec(spec)
+sys.modules['miti_noise_worker_under_test'] = w
 spec.loader.exec_module(w)
 
 
@@ -70,7 +71,7 @@ class Fake:
 
 
 def run(jobs, client=None):
-    w.HatchProtocolClient = client or Fake
+    w.HatchProtocolClient = client or w.HatchProtocolClient
     out = io.StringIO()
     sys.stdin = io.StringIO(''.join(json.dumps(j) + '\n' for j in jobs))
     old = sys.stdout
@@ -212,6 +213,90 @@ r = [x for x in run([{'id': 10, 'cookies': {'hatch_sess': 'a'}, 'prompt': 'p', '
 _elapsed = _time.monotonic() - _t0
 check('partial JSON + textIdle -> NOT cut early, code timeout', r['ok'] is False and r['code'] == 'timeout')
 check('partial JSON + textIdle -> waited for replyMs (>= 0,4 s)', _elapsed >= 0.4)
+
+# [NOISE-NO-PREMATURE-END] Loi 3: van xuoi >= 12 ky tu + khoang lang ngan KHONG con la ly do chot.
+# Chi chot khi that su co tin hieu ket thuc (message_done / JSON kin / dong DICT); het replyMs -> timeout.
+w.HatchProtocolClient = Fake
+Fake.events = [{'event': 'delta.text_append', 'seq': 1,
+                'payload': {'reply_to_message_id': 'm1', 'text': 'Xin chào các bạn tôi là MiTi'}}]
+_t0 = _time.monotonic()
+r = [x for x in run([{'id': 11, 'cookies': {'hatch_sess': 'a'}, 'prompt': 'p', 'replyMs': 500, 'textIdleMs': 80}]) if 'ok' in x][0]
+_elapsed = _time.monotonic() - _t0
+check('DICT prose + silence -> NOT cut early, code timeout', r['ok'] is False and r['code'] == 'timeout')
+check('DICT prose + silence -> waited for replyMs (>= 0,4 s)', _elapsed >= 0.4)
+
+# [NOISE-NO-PREMATURE-END] Stream giua cau roi im lang > textIdleMs roi moi ve phan con lai + message_done:
+# worker phai giu du chu, khong cat non o ~12 ky tu.
+class StallConn(Fake):
+    def __init__(self, cookies):
+        super().__init__(cookies)
+        self.appended = False
+
+    async def wait_update(self, s, t):
+        if not self.appended:
+            self.appended = True
+            await asyncio.sleep(0.35)
+            tail = [
+                {'event': 'delta.text_append', 'seq': 2,
+                 'payload': {'reply_to_message_id': 'm1', 'text': ' nguyen ven cau dai.'}},
+                {'event': 'delta.message_done', 'seq': 3,
+                 'payload': {'reply_to_message_id': 'm1', 'status': 'completed'}},
+            ]
+            self.responses[1].body.extend((''.join(json.dumps(e) + '\n' for e in tail)).encode())
+
+
+w.HatchProtocolClient = StallConn
+Fake.events = [{'event': 'delta.text_append', 'seq': 1,
+                'payload': {'reply_to_message_id': 'm1', 'text': 'toi di hoc moi ngay'}}]
+_t0 = _time.monotonic()
+r = [x for x in run([{'id': 16, 'cookies': {'hatch_sess': 'a'}, 'prompt': 'p', 'replyMs': 8000, 'textIdleMs': 200}]) if 'ok' in x][0]
+_elapsed = _time.monotonic() - _t0
+check('mid-stream stall -> full text, not truncated', r['ok'] is True and r['text'] == 'toi di hoc moi ngay nguyen ven cau dai.')
+check('mid-stream stall -> closed by message_done, not text-idle', r.get('ended') is None)
+check('mid-stream stall -> finished well before replyMs', _elapsed < 3)
+
+# [NOISE-FIRST-WATCHDOG] Kenh TAI DUNG ack roi im: huy som (reusedFirstMs 300 ms, idleMs 12 s), bao
+# `timeout` (khong `closed` gia) + dong phien; luot sau KHONG tai dung phien hong (fingerprint None).
+class ReusedConn(Fake):
+
+    def __init__(self, cookies):
+        super().__init__(cookies)
+        ReusedConn.made.append(self)
+
+    async def close(self):
+        self.closed = True
+
+
+ReusedConn.made = []
+
+
+def _reused_factory(cookies):
+    return ReusedConn(cookies)
+
+
+w.HatchProtocolClient = _reused_factory
+Fake.events = []
+_t0 = _time.monotonic()
+res = run([{'id': 12, 'cookies': {'hatch_sess': 'z'}, 'warm': True},
+           {'id': 13, 'cookies': {'hatch_sess': 'z'}, 'prompt': 'p', 'replyMs': 30000, 'idleMs': 12000,
+            'firstTokenMs': 4000, 'reusedFirstMs': 300},
+           {'id': 14, 'cookies': {'hatch_sess': 'z'}, 'warm': True}])
+_elapsed = _time.monotonic() - _t0
+first = [x for x in res if x.get('id') == 13 and 'ok' in x][0]
+second = [x for x in res if x.get('id') == 14 and x.get('ok')][0]
+check('reused ack then silence -> code timeout, stage ack', first['ok'] is False and first['code'] == 'timeout' and first['stage'] == 'ack')
+check('reused ack then silence -> cancelled early (< 2 s, not idleMs 12 s)', _elapsed < 2)
+check('reused ack then silence -> reused true + events 0', first['reused'] is True and first['events'] == 0)
+check('reused ack then silence -> every bad session closed for recycle', len(ReusedConn.made) >= 2 and all(c.closed for c in ReusedConn.made))
+check('next turn does not reuse the bad session', second['reused'] is False)
+
+# Luot MOI (khong tai dung) van cho du firstTokenMs: 300 ms chua phai nguong hong cua kenh moi.
+Fake.events = []
+_t0 = _time.monotonic()
+r = [x for x in run([{'id': 15, 'cookies': {'hatch_sess': 'q'}, 'prompt': 'p', 'replyMs': 3000,
+                      'idleMs': 1000, 'firstTokenMs': 700, 'reusedFirstMs': 300}]) if 'ok' in x][0]
+_elapsed = _time.monotonic() - _t0
+check('fresh connection waits firstTokenMs, not reusedFirstMs', r['code'] == 'timeout' and 0.6 <= _elapsed < 2)
 
 print('%d/%d' % (ok, ok + fail))
 sys.exit(1 if fail else 0)

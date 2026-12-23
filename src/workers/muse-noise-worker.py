@@ -2,33 +2,13 @@ import asyncio,json,sys,time,re
 import os,importlib.util
 from pathlib import Path
 
-# [FIX-NOISE-RUNTIME] Thu muc goi Python dong goi (requests / websockets / cryptography / protobuf).
-# Ban goc chi tro vao MOT duong dan tuyet doi cua app cu; khi doi ten thu muc (MiTiFlow) ma khong
-# chep runtime sang, worker chet ngay o `import requests` -> bridge thay tien trinh dong ->
-# "noise-closed", va Muse khong bao gio san sang (that bai IM LANG, khong co dong log nao noi ly do).
-# Nay thu theo thu tu, CHI DOC, khong ghi vao bat ky thu muc nao khong phai cua MiTi Flow:
-#   1. %LOCALAPPDATA%\MiTiFlow\noise-runtime\packages   (runtime cua chinh MiTi Flow)
-#   2. <workers>\noise-runtime\packages                  (neu dong goi kem runtime)
-#   3. Bat ky <dir>\noise-runtime\packages nao khac trong %LOCALAPPDATA% (runtime con lai tren may,
-#      do lan cai dat truoc de lai). Do bang cach liet ke, KHONG hard-code ten thu muc cu.
-def _scan_localappdata_runtimes(local, skip):
-    found=[]
-    try:
-        for child in sorted(Path(local).iterdir()):
-            if child.name.lower() in skip: continue
-            cand=child/'noise-runtime'/'packages'
-            if cand.is_dir(): found.append(cand)
-    except OSError:
-        pass
-    return found
-
+# Prefer the per-user runtime, then the packages bundled with this worker.
 def _noise_runtime_dirs():
     here=Path(__file__).resolve().parent
     local=os.environ.get('LOCALAPPDATA','') or ''
     out=[]
     if local: out.append(Path(local)/'MiTiFlow'/'noise-runtime'/'packages')
     out.append(here/'noise-runtime'/'packages')
-    if local: out.extend(_scan_localappdata_runtimes(local,{'mitiflow'}))
     seen=set();uniq=[]
     for p in out:
         if not p.is_dir(): continue
@@ -88,24 +68,43 @@ def _dead(client):
  for task in (getattr(client,'receiver_task',None),getattr(client,'heartbeat_task',None)):
   if task is not None and (task.done() or task.cancelled()):return True
  return False
-def _text_done(s):
- # Chu da "kin" chua? Chi chot som khi JSON hop le / co dong DICT / ket thuc cau ro rang —
- # khong cat giua cau dang stream va khong bao gio chot mot JSON con thieu ngoac dong.
+def _strip_fence(s):
  s=(s or '').strip()
- if not s:return False
  if s.startswith('```'):
   s=s[3:]
   if s[:4].lower()=='json':s=s[4:]
   s=s.strip()
   if s.endswith('```'):s=s[:-3].strip()
+ return s
+
+# [NOISE-NO-PREMATURE-END] Loi 3 (07/12): cau dai tieng Viet khong dau bi cat non vi worker chot khi
+# thay >= 12 ky tu van xuoi + khoang lang ngan. Nay CHI chot som khi that su co tin hieu ket thuc:
+#   - JSON dong kin (het ngoac, khong con trong chuoi), hoac
+#   - marker ket thuc dinh dang prompt (dong `DICT:` cua Space×2).
+# Van xuoi thuan thi doi `message_done` / het replyMs — khong bao gio chot vi do dai + im lang.
+def _reply_complete(s):
+ s=_strip_fence(s)
  if not s:return False
  if s[0] in '{[':
   try:
    json.loads(s);return True
   except Exception:
-   return False
+   pass
+  depth=0;in_str=False;esc=False
+  for ch in s:
+   if in_str:
+    if esc:esc=False
+    elif ch=='\\':esc=True
+    elif ch=='"':in_str=False
+    continue
+   if ch=='"':in_str=True
+   elif ch in '{[':depth+=1
+   elif ch in '}]':depth-=1
+   if depth<0:return False
+  # Chi JSON dong ngoac moi la du. Khung JSON dang stream (chua dong) la chuoi giua cau.
+  return depth==0 and not in_str
  if re.search(r'(?m)^\s*DICT\s*:',s):return True
- return s[-1] in '.!?…"\'”’»)]}'
+ return False
 
 async def main():
  for s in (sys.stdout,sys.stdin):
@@ -117,7 +116,7 @@ async def main():
    if not line:break
    job=json.loads(line);start=time.perf_counter();rid=job['id'];diary={};stage='pre';ack_ms=None;connect_ms=None
    try:
-    cookies=job['cookies'];reused=client is not None and cookies.get('hatch_sess')==fingerprint
+    cookies=job['cookies'];reused=client is not None and not job.get('fresh') and cookies.get('hatch_sess')==fingerprint
     if reused and any(task is not None and task.done() for task in
      (getattr(client,'receiver_task',None),getattr(client,'heartbeat_task',None))):reused=False
     if not reused:
@@ -134,6 +133,15 @@ async def main():
     # [MUSE-STALL-FIX] Bang dang ky SSE khong tu xoa phan da doc: noi lai sau loi/het im lang thi chi doc
     # su kien moi (offset = cuoi bang), tranh quet lai toan bo lich su va bo sot `seq` cua luot moi.
     if not reused:seen=set()
+    # [NOISE-STALE-REPLAY] Su kien cua luot truoc (tra loi muon sau khi da het gio) van nam trong bang
+    # dang ky; chung co the mang `reply_to_message_id` cu hoac khong co gi. Chup cac seq TRUOC khi gui
+    # (kenh tai dung: bang da co lich su; kenh moi: rong) de bo qua su kien cu khong khop luot nay.
+    pre_seqs=set()
+    for _ln in bytes(client.responses[sub].body).splitlines():
+     try:
+      _e=json.loads(_ln)
+      if _e.get('seq') is not None:pre_seqs.add(_e.get('seq'))
+     except Exception:pass
     if job.get('warm'):
      print(json.dumps({'id':rid,'ok':True,'text':'','ms':ms_since(start),'reused':reused,'connectMs':connect_ms}),flush=True);continue
     node=client.new_task_node();offset=len(client.responses[sub].body)
@@ -151,6 +159,14 @@ async def main():
     # `textIdleMs` (mac dinh 2 s) sau lan text cuoi, KHONG dung chung nguong cho "truoc khi co chu"
     # (idleMs 6-20 s). Truoc day mot luot co du 41 ky tu tu 409 ms van phai doi message_done 18-21 s.
     text_idle_s=float(job.get('textIdleMs') or 0)/1000;last_text=0.0
+    # [NOISE-FIRST-WATCHDOG] Loi 1 (log 06/12 14:05:37 va 14:07:41): kenh Noise tai dung sau ~50-99 s
+    # van tra ack (~330 ms) nhung khong bao gio ra su kien dau -> truoc day chi chet theo idleMs 12 s
+    # (NOISE_TIMEOUT 12,4-12,6 s). Nay: da ack ma khong co su kien khop trong `firstTokenMs` -> bao
+    # ngay `first-timeout` va dong phien (close_soon) de bridge recycle, luot sau mo ket noi sach.
+    # Kenh tai dung (`reused`) chi cho `reusedFirstMs` (2 s): phien da cu/mo hoi thi nghi hong ngay.
+    first_ms=job.get('firstTokenMs')
+    first_s=float(first_ms or 0)/1000;ack_at=time.monotonic()
+    reused_first_s=float(job.get('reusedFirstMs') or 0)/1000 if reused else 0.0
     # [MUSE-STALL-FIX] Doi tran nay (thay cho wait_update 1 s) de bo dao im lang sau ~250 ms: het
     # replyMs/het idle thi bao ngay, khong cho them mot nhip doi khong su kien.
     slice_s=0.25
@@ -158,13 +174,24 @@ async def main():
      now=time.monotonic()
      if text and text_idle_s>0 and now-last_text>text_idle_s:
       out=''.join(text)
-      if _text_done(out):
+      if _reply_complete(out):
        print(json.dumps({'id':rid,'ok':True,'text':out,'ms':ms_since(start),'firstMs':first,'ackMs':ack_ms,
         'reused':reused,'connectMs':connect_ms,'events':events,'streamed':True,'ended':'text-idle'},ensure_ascii=False),flush=True)
        break
      if idle_s>0 and now-last_signal>idle_s:
       if _dead(client):raise RuntimeError('Noise connection closed')
+      # [NOISE-FIRST-WATCHDOG] Chua co su kien nao ke tu ack = kenh hong (khong phai Muse nghi cham):
+      # dong phien (close_soon) de luot sau mo ket noi moi, khong de backend thu lai tren kenh cu.
+      if events==0:client.close_soon=1
       raise TimeoutError('noise stalled %d ms after ack' % round(idle_s*1000))
+     if first_s>0 and events==0 and now-ack_at>first_s:
+      client.close_soon=1
+      raise TimeoutError('noise first token timeout %d ms after ack' % round(first_s*1000))
+     # [NOISE-FIRST-WATCHDOG] Kenh TAI DUNG ma ack xong im: nghi hong ngay (reusedFirstMs), khong doi
+     # idleMs 6-20 s. Bao `timeout` (nhan van song, khong `closed` gia) + dong phien.
+     if reused_first_s>0 and events==0 and now-ack_at>reused_first_s:
+      client.close_soon=1
+      raise TimeoutError('noise reused first token timeout %d ms after ack' % round(reused_first_s*1000))
      # [MUSE-STALL-FIX] Ket noi Noise da chet (receiver/heartbeat ket thuc hoac bi huy) ma khong con su
      # kien: bao ngay ma `closed` thay vi ngong het deadline (loi cu: treo 89,6 s -> NOISE_TIMEOUT).
      if _dead(client):
@@ -183,6 +210,12 @@ async def main():
        seq=e.get('seq')
        if seq is not None and seq in seen:continue
        if seq is not None:seen.add(seq)
+       # [NOISE-STALE-REPLAY] Chi bo qua su kien cua luot truoc KHI no mang `reply_to_message_id` khac
+       # (hoac khong co id ma khong dung device_id). Ban cu bo moi seq nam trong bang truoc khi gui ->
+       # fake transport chen su kien ngay trong request() (sau khi da ghi pre_seqs) va kenh that da co
+       # seq tang dan van co the trung -> mat ca cau tra loi. Khop `device_id`/`reply_to_message_id` moi
+       # la chung cu du, khong can danh dau theo seq.
+       if seq is not None and seq in pre_seqs and not (ctx.get('device_id')==node or (ack_id and payload.get('reply_to_message_id')==ack_id)):continue
        name=e.get('event') or e.get('type')
        events+=1;last_signal=time.monotonic()
        # firstMs = first event of this reply (text delta or any other), not only text_append: the reply
@@ -208,13 +241,17 @@ async def main():
    except Exception as e:
     # Exception messages may include handshake URL; expose class + fixed code only.
     if connect_ms is None and stage=='pre':connect_ms=ms_since(start)
-    print(json.dumps({'id':rid,'ok':False,'error':type(e).__name__,'code':error_code(e),'stage':stage,'connectMs':connect_ms,'ackMs':ack_ms}),flush=True)
+    code=error_code(e)
+    print(json.dumps({'id':rid,'ok':False,'error':type(e).__name__,'code':code,'stage':stage,'connectMs':connect_ms,'ackMs':ack_ms,
+     'reused':reused,'events':events if stage!='pre' else 0}),flush=True)
     # [MUSE-STALL-FIX] Ket noi chet giua luot: dong han, luot sau mo ket noi moi (giu lai chi khi lenh
     # lam viec van tra loi binh thuong).
     if client and getattr(client,'close_soon',0):
      try:await client.close()
      except Exception:pass
      client=None
+     # [NOISE-RECYCLE] Phien vua ack ma khong ra su kien: bo han danh tinh de luot ke tiep KHONG tai dung
+     # kenh hong (`reused true` + `connect -` + `first -` lap lai), ma mo ket noi Noise moi.
     fingerprint=None
  finally:
   if client:await client.close()

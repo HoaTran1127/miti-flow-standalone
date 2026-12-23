@@ -283,6 +283,18 @@ class MitiDatabase {
     return id;
   }
 
+  // [HIST-CAP] Lịch sử chỉ giữ N mục chữ gần nhất (mặc định 30). Mục cũ hơn bị xoá ngay khi có bản ghi mới;
+  // dùng rowid để hoà thứ tự khi nhiều dòng cùng timestamp.
+  trimHistory(max = 30) {
+    const cap = Math.max(1, Math.trunc(Number(max) || 30));
+    const res = this._stmt(`
+      DELETE FROM History WHERE transcriptEntityId NOT IN (
+        SELECT transcriptEntityId FROM History ORDER BY timestamp DESC, rowid DESC LIMIT ?
+      )
+    `).run(cap);
+    return res.changes;
+  }
+
   updateHistoryCorrection(transcriptEntityId, { status = 'formatted', formattedText, pastedText, numWordsCorrected } = {}) {
     const corr = Number.isFinite(numWordsCorrected) ? Math.trunc(numWordsCorrected) : null;
     const res = this._stmt(`
@@ -746,7 +758,9 @@ class MitiDatabase {
         });
         inserted++;
       }
-      return { ok: true, source: src, read: rows.length, inserted, skipped };
+      // [HIST-CAP] Nhập hàng loạt từ bản cũ cũng tuân giới hạn 30 mục gần nhất.
+      const trimmed = this.trimHistory(30);
+      return { ok: true, source: src, read: rows.length, inserted, skipped, trimmed };
     } catch (e) {
       return { ok: false, error: 'import-failed', source: src, detail: String((e && e.message) || e) };
     } finally {

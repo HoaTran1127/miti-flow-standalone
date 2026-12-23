@@ -234,5 +234,23 @@ try {
   Check 'tone/speed immediately replace worker prefs' ($prefsType.GetField('tone',$flags).GetValue($cfg) -eq 'violet' -and $prefsType.GetField('seconds',$flags).GetValue($cfg) -eq .8)
   $null=Call $w 'ShimmerConfigure' $null @('1|ice|1.8')
 } finally { $form.Dispose() }
+
+# [AI-SHIMMER] Mot nhip 400 ms: vet sang quet mot luot roi dung (phase kep = 1).
+$shotFlash=NewPrivate $shotType
+$prefsFlash=NewPrivate $prefsType
+SetField $shotType $shotFlash 'text' 'Câu đã được AI sửa xong.'
+SetField $shotType $shotFlash 'scale' ([single]1)
+SetField $shotType $shotFlash 'lines' ([Windows.Rect[]]@())
+SetField $shotType $shotFlash 'oneShotMs' 400
+$frames=@()
+try {
+  foreach($t in 0.1,0.2,0.5,0.9) { $frames+=,(Call $formType 'RenderFrame' $null @($shotFlash,$prefsFlash,$bb,[double]$t)) }
+  $sweep=0
+  for($y=0;$y -lt $bb.Height;$y++) {for($x=0;$x -lt $bb.Width;$x++) {if($frames[0].GetPixel($x,$y).ToArgb() -ne $frames[1].GetPixel($x,$y).ToArgb()){$sweep++}}}
+  Check 'one-shot shimmer sweeps across its single beat' ($sweep -gt 100)
+  $settled=0
+  for($y=0;$y -lt $bb.Height;$y++) {for($x=0;$x -lt $bb.Width;$x++) {if($frames[2].GetPixel($x,$y).ToArgb() -ne $frames[3].GetPixel($x,$y).ToArgb()){$settled++}}}
+  Check 'one-shot phase clamps after the beat (no wrap)' ($settled -eq 0)
+} finally { foreach($pic in $frames){$pic.Dispose()} }
 "RESULT $pass pass, $fail fail"
 if($fail){exit 1}

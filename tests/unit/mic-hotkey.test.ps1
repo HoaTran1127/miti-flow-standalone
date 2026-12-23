@@ -116,6 +116,70 @@ $downSet.Clear()
 Check 'mouse: Ctrl+Mouse5 (17+6) polls VK 6' ($w.Configure('17+6', 'hold') -and (@($w.MouseWatchVks()) -contains 6))
 Check 'mouse: Ctrl+Middle (17+4) polls VK 4' ($w.Configure('17+4', 'hold') -and (@($w.MouseWatchVks()) -contains 4))
 
+# ---------- [FIX-MOUSE-A] Nuot click da gan + khong lap Start/Stop + khong bom chuot ----------
+# Nut chuot 0x04/0x05/0x06 phai kich hoat mot lan moi luot bam; lap down khi dang giu -> null.
+# [FIX-MOUSE-B] Giua = WM_MBUTTON 0x207/0x208 (KHONG phai 0x204/0x205 cua chuot phai).
+foreach ($btn in @(
+    @{ vk = 4; msgD = 0x207; msgU = 0x208; name = 'Middle' },
+    @{ vk = 5; msgD = 0x20B; msgU = 0x20C; name = 'Mouse4' },
+    @{ vk = 6; msgD = 0x20B; msgU = 0x20C; name = 'Mouse5' })) {
+  $key = [string]$btn.vk
+  $null = $w.Configure($key, 'hold')
+  # Mapping message -> VK dung (XBUTTON1 = Mouse4 = 0x05, XBUTTON2 = Mouse5 = 0x06).
+  $data = if ($btn.vk -eq 4) { [uint32]0 } else { [uint32](($btn.vk - 4) -shl 16) }
+  Check ("nuot: " + $btn.name + " down/up map dung VK") ([MicHotkeyWatcher]::MouseButtonVk($btn.msgD, $data) -eq $btn.vk -and [MicHotkeyWatcher]::MouseButtonVk($btn.msgU, $data) -eq $btn.vk)
+  $null = $downSet.Add($btn.vk)
+  Check ("nuot: " + $btn.name + " down khop binding -> dang nuot") ($w.MousePressMatches($btn.vk, $isDown))
+  Check ("nuot: " + $btn.name + " bam 1 lan -> mic-down") ($w.Feed($btn.vk, $true, $false, $false, $isDown) -eq 'mic-down')
+  Check ("nuot: " + $btn.name + " down lap khi dang giu -> null") ($null -eq $w.Feed($btn.vk, $true, $false, $false, $isDown))
+  Check ("nuot: " + $btn.name + " dang giu -> MouseBoundActive") ($w.MouseBoundActive($btn.vk))
+  $null = $downSet.Remove($btn.vk)
+  Check ("nuot: " + $btn.name + " up -> mic-up") ($w.Feed($btn.vk, $false, $true, $false, $isDown) -eq 'mic-up')
+  Check ("nuot: " + $btn.name + " up lap -> null (khong lap Start/Stop)") ($null -eq $w.Feed($btn.vk, $false, $true, $false, $isDown))
+  Check ("nuot: " + $btn.name + " sau khi nha -> khong con active") (-not $w.MouseBoundActive($btn.vk))
+  $downSet.Clear()
+}
+
+# Tong hop co modifier: chi nuot khi du modifier (khong nuot Mouse4 tran khi binding la Ctrl+Mouse4).
+$null = $w.Configure('17+5', 'hold')
+$null = $downSet.Add(5)
+Check 'nuot: Ctrl+Mouse4 binding, Mouse4 tran KHONG bi nuot' (-not $w.MousePressMatches(5, $isDown))
+$null = $downSet.Add(162)
+Check 'nuot: du Ctrl -> Mouse4 bi nuot' ($w.MousePressMatches(5, $isDown))
+$downSet.Clear()
+Check 'nuot: message khong phai nut 4/5/giua -> VK 0' ([MicHotkeyWatcher]::MouseButtonVk(0x200, 0) -eq 0 -and [MicHotkeyWatcher]::MouseButtonVk(0x201, 0) -eq 0)
+# [FIX-MOUSE-B] Chuot PHAI (WM_RBUTTON 0x204/0x205) KHONG duoc coi la nut giua; XBUTTON id la -> 0.
+Check 'nuot: chuot phai 0x204/0x205 -> VK 0 (khong phai giua)' ([MicHotkeyWatcher]::MouseButtonVk(0x204, 0) -eq 0 -and [MicHotkeyWatcher]::MouseButtonVk(0x205, 0) -eq 0)
+Check 'nuot: giua 0x207/0x208 -> VK 4' ([MicHotkeyWatcher]::MouseButtonVk(0x207, 0) -eq 4 -and [MicHotkeyWatcher]::MouseButtonVk(0x208, 0) -eq 4)
+Check 'nuot: XBUTTON cao word 1 -> 5, 2 -> 6' ([MicHotkeyWatcher]::MouseButtonVk(0x20B, [uint32](1 -shl 16)) -eq 5 -and [MicHotkeyWatcher]::MouseButtonVk(0x20C, [uint32](2 -shl 16)) -eq 6)
+
+# Kiem tra nguon: hook chuot phai bo qua injected + nuot nut da gan; khong bom chuot, khong doi con tro.
+function Get-MethodText($source, $sig) {
+  $idx = $source.IndexOf($sig)
+  if ($idx -lt 0) { return $null }
+  $brace = $source.IndexOf('{', $idx)
+  if ($brace -lt 0) { return $null }
+  $depth = 0
+  for ($i = $brace; $i -lt $source.Length; $i++) {
+    $ch = $source[$i]
+    if ($ch -eq '{') { $depth++ }
+    elseif ($ch -eq '}') { $depth--; if ($depth -eq 0) { return $source.Substring($idx, $i - $idx + 1) } }
+  }
+  return $null
+}
+$onPointer = Get-MethodText $text 'static IntPtr OnLocalPointer('
+$micPoll = Get-MethodText $text 'static void MicMousePoll('
+$chatClick = Get-MethodText $text 'static bool ChatClick('
+Check 'src: OnLocalPointer found' ($null -ne $onPointer)
+Check 'src: MicMousePoll found' ($null -ne $micPoll)
+Check 'src: hook bo qua injected (LLMHF_INJECTED bit 0)' ($null -ne $onPointer -and $onPointer -match '\(hk\.flags & 1\) != 0')
+Check 'src: hook nuot nut mic da gan (tra ve 1)' ($null -ne $onPointer -and $onPointer -match 'micMouseSwallowed' -and $onPointer -match 'new IntPtr\(1\)')
+Check 'src: hook chuot khong SendInput/SetCursorPos' ($null -ne $onPointer -and $onPointer -notmatch 'SendInput|SetCursorPos')
+Check 'src: poll mic khong SendInput/SetCursorPos' ($null -ne $micPoll -and $micPoll -notmatch 'SendInput|SetCursorPos')
+$spCalls = ([regex]::Matches($text, 'SetCursorPos\(x, y\)')).Count
+Check 'src: chi ChatClick cua Radial dung SendInput chuot' ($null -ne $chatClick -and $chatClick -match 'u\.mi' -and
+  $chatClick -match 'SetCursorPos\(x, y\)' -and ([regex]::Matches($text, 'u\.mi\s*=')).Count -eq 2 -and $spCalls -eq 1)
+
 # Live worker micwatch IPC smoke
 $psi = New-Object System.Diagnostics.ProcessStartInfo
 $psi.FileName = 'powershell.exe'

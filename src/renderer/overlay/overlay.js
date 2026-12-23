@@ -91,13 +91,12 @@
   };
 
   const BUTTON_LABELS = {
-    apply: 'Thay đoạn',
-    copy: 'Sao chép bản sửa',
+    apply: 'Thay',
     dismiss: 'Giữ bản nháp',
     next: 'Lượt khác',
   };
 
-  ['apply', 'copy', 'dismiss', 'next'].forEach(function (action) {
+  ['apply', 'dismiss', 'next'].forEach(function (action) {
     const b = document.createElement('button');
     b.type = 'button';
     b.id = action;
@@ -125,7 +124,7 @@
     cancelled: 'Đã huỷ',
     mode: 'Chế độ',
     error: 'Chưa có bản sửa',
-    muse: 'Muse đang xử lý…',
+    muse: 'Đang sửa…',
     waiting: 'Bản nháp',
   };
   const WARN_PHASES = { password: 1, clipboard: 1, error: 1 };
@@ -224,8 +223,10 @@
     if (settings.hidden && Number.isInteger(s.transparency)) setTransparency(s.transparency);
 
     draft.textContent = s.phase === 'review' ? String(s.draft || '') : '';
-    actions.children[0].disabled = !s.canApply;
-    actions.children[3].disabled = !s.canNext;
+    const applyBtn = document.getElementById('apply');
+    const nextBtn = document.getElementById('next');
+    if (applyBtn) applyBtn.disabled = !s.canApply;
+    if (nextBtn) nextBtn.disabled = !s.canNext;
     cap.textContent = s.draftLabel || 'Bản nháp đã giao';
     changes.textContent = '';
 
@@ -250,8 +251,8 @@
     lgm.className = showMuseLogo ? '' : 'on';
     lgm.textContent = engine === 'Gemini' ? 'G' : engine === 'Muse' ? 'M' : 'Mi';
 
-    const title = engine === 'Gemini' && ph === 'muse'
-      ? 'Gemini đang sửa…'
+    const title = ph === 'muse'
+      ? 'Đang sửa… ' + engine
       : engine && ph === 'review'
         ? 'Bản sửa của ' + engine + (s.engineNote ? ' (' + s.engineNote + ')' : '')
         : (PHASE_LABELS[ph] || 'MiTi');

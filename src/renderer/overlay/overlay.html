@@ -89,6 +89,22 @@
     }
     #card.p-draft #h::after, #card.p-waiting #h::after, #card.p-recording #h::after { background: #0a84ff; }
     #card.p-muse #h::after, #card.p-typing #h::after { background: #087e80; }
+    /* [AI-SHIMMER] Trong lúc AI sửa bản nháp: vệt sáng chạy mượt trên pill (pha 'muse'). */
+    #card.p-muse { position: relative; overflow: hidden; }
+    #card.p-muse::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      pointer-events: none;
+      background: linear-gradient(105deg, transparent 32%, rgb(255 255 255 / .55) 47%, rgb(150 214 255 / .38) 54%, transparent 68%);
+      background-size: 260% 100%;
+      animation: miti-shimmer 1.35s linear infinite;
+    }
+    @keyframes miti-shimmer {
+      from { background-position: 160% 0; }
+      to { background-position: -70% 0; }
+    }
     #card.warn #h::after { background: #ff6c4c; }
     #card.review #h::after { display: none; }
     #t {
@@ -218,7 +234,7 @@
     button:disabled { opacity: .4; cursor: default; }
     ::-webkit-scrollbar { width: 4px; }
     ::-webkit-scrollbar-thumb { background: #cfcdc4; border-radius: 8px; }
-    @media (prefers-reduced-motion: reduce) { #card { transition: none; } }
+    @media (prefers-reduced-motion: reduce) { #card { transition: none; } #card.p-muse::before { animation: none; background-position: 50% 0; } }
   </style>
 </head>
 <body>

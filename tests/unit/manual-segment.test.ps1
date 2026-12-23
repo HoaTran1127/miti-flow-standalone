@@ -1,4 +1,4 @@
-﻿# [MUSE-LATENCY-SEGMENT] Space x2 chi gui doan moi quanh con tro (<= 600 ky tu) + ngu canh <= 2 cau / 240 ky tu.
+﻿# [MUSE-LATENCY-SEGMENT] Space x2 chi gui doan moi quanh con tro (<= 1800 ky tu) + ngu canh <= 2 cau / 240 ky tu.
 # Thuan chuoi: bien dich khoi MANUAL_SEGMENT + SegTrim/SegmentPlan/FindDraftSpan cua pin_worker.ps1.
 # Khong UIA, khong cua so, khong phim, khong clipboard.
 $ErrorActionPreference='Stop'
@@ -32,9 +32,9 @@ $old=$sb.ToString()+'Câu cuối cùng của phần cũ là duy nhất. '
 $new='Đoạn mới gõ sau cùng chưa sửa dấu'
 $v1=$old+$new
 
-# 1. Caret cuoi, khong moc: <= 600 ky tu, bat dau o dau cau, ket thuc o doan moi.
+# 1. Caret cuoi, khong moc: <= 1800 ky tu, bat dau o dau cau, ket thuc o doan moi.
 $s=[MS]::Seg($v1,$v1.Length,-1)
-Check 'o 10 000 ky tu, caret cuoi -> doan <= 600' ($s.Length -le 600 -and $s.Length -gt 0)
+Check 'o 10 000 ky tu, caret cuoi -> doan <= 1800' ($s.Length -le 1800 -and $s.Length -gt 0)
 Check '  doan ket thuc bang chu moi go' ($s.EndsWith($new))
 Check '  doan bat dau o dau cau (khong cat giua tu)' ($s.StartsWith('Câu cũ số'))
 Check '  kind = caret' ([MS]::Kind($v1,$v1.Length,-1) -eq 'caret')
@@ -52,14 +52,14 @@ Check 'chen chu phia truoc -> moc doi theo' ($be2 -eq $old.Length+20 -and [MS]::
 # Ngu canh moc khong con -> khong dung moc.
 Check 'moc khong con khop -> -1' ([MS]::Find('Hoàn toàn khác rồi, không còn câu cũ.',$old.Length,$ctx) -eq -1)
 
-# 3. Caret giua o (doan dai > 600 nho doan truoc).
-$pre=('Đoạn trước rất dài. '*40)+"`n"
+# 3. Caret giua o (doan dai > 1800 nho doan truoc).
+$pre=('Đoạn trước rất dài. '*120)+"`n"
 $line='Câu một xong rồi. Câu hai đang gõ dở ở giữa nhé. Câu ba phía sau.'
 $v3=$pre+$line
 $caret=$pre.Length+$line.IndexOf('đang')+2
-Check 'caret giua dong -> tu dau dong toi het cau chua caret' ([MS]::Seg($v3,$caret,-1) -ceq 'Câu một xong rồi. Câu hai đang gõ dở ở giữa nhé.')
+Check 'caret giua dong -> lay tron dong' ([MS]::Seg($v3,$caret,-1) -ceq $line)
 $caret2=$pre.Length+$line.IndexOf('Câu hai')-1
-Check 'caret ngay sau cau da xong -> khong lay cau sau' ([MS]::Seg($v3,$caret2,-1) -ceq 'Câu một xong rồi.')
+Check 'caret ngay sau cau da xong -> lay tron dong' ([MS]::Seg($v3,$caret2,-1) -ceq $line)
 
 # 4. O nhieu dong, caret cuoi dong cuoi -> chi dong cuoi.
 $v4=$pre+"Dòng hai đã có.`nDòng ba mới gõ chưa sửa"
@@ -68,16 +68,16 @@ Check 'nhieu dong -> chi dong chua caret' ([MS]::Seg($v4,$v4.Length,-1) -ceq 'D�
 $v4b=$v4+"`n`n"
 Check 'caret tren dong trong -> dong ngay tren' ([MS]::Seg($v4b,$v4b.Length,-1) -ceq 'Dòng ba mới gõ chưa sửa')
 
-# 5. Khong doc duoc caret (R1): duoi o <= 600, cat o dau cau, KHONG BAO GIO ca o dai.
+# 5. Khong doc duoc caret (R1): duoi o <= 1800, cat o dau cau, KHONG BAO GIO ca o dai.
 $k5=[MS]::Kind($v1,-1,-1); $s5=[MS]::Seg($v1,-1,-1)
 Check 'caret -1 -> tail-fallback' ($k5 -eq 'tail-fallback')
-Check '  <= 600, ket thuc o cuoi o, khong ca o' ($s5.Length -le 600 -and $s5.EndsWith($new) -and $s5.Length -lt $v1.Length)
+Check '  <= 1800, ket thuc o cuoi o, khong ca o' ($s5.Length -le 1800 -and $s5.EndsWith($new) -and $s5.Length -lt $v1.Length)
 Check '  bat dau o dau cau' ($s5.StartsWith('Câu cũ số'))
 Check 'caret -1 + baseline -> chi duoi sau moc' ([MS]::Seg($v1,-1,$be) -ceq $new -and [MS]::Kind($v1,-1,$be) -eq 'tail-fallback')
 # Mot cau rat dai khong co dau cau: cat o dau tu.
-$noPunct=('chữ '*400).Trim()
+$noPunct=('chữ '*800).Trim()
 $s5b=[MS]::Seg($noPunct,-1,-1)
-Check 'khong dau cau -> cat o dau tu, <= 600' ($s5b.Length -le 600 -and $s5b.StartsWith('chữ'))
+Check 'khong dau cau -> cat o dau tu, <= 1800' ($s5b.Length -le 1800 -and $s5b.StartsWith('chữ'))
 
 # 6. Khong co gi moi sau moc.
 Check 'baseline o cuoi -> nothing-new' ([MS]::Kind($old,$old.Length,$old.TrimEnd().Length) -eq 'nothing-new')
@@ -93,7 +93,7 @@ $c7b=[MS]::Ctx($v1,$v1.Length,$be)
 Check 'ngu canh <= 240 ky tu, khong xuong dong' ($c7b.Length -le 240 -and $c7b.Length -gt 0 -and $c7b.IndexOf("`n") -lt 0)
 Check 'ngu canh khong lan vao doan' (-not $c7b.Contains($new))
 
-# 8. O ngan <= 600: doan = ca o (giu hanh vi cu).
+# 8. O ngan <= 1800: doan = ca o (giu hanh vi cu).
 $v8="  Mình chua kiêm tra xogn  "
 Check 'o ngan -> ca o (trim)' ([MS]::Seg($v8,$v8.Length,-1) -ceq 'Mình chua kiêm tra xogn')
 Check 'o ngan, caret -1 -> ca o' ([MS]::Seg($v8,-1,-1) -ceq 'Mình chua kiêm tra xogn')
@@ -101,6 +101,18 @@ Check 'o trong -> empty' ([MS]::Kind("   ",-1,-1) -eq 'empty')
 # NBSP / dong ao Chromium cuoi o.
 $v8b=$pre+"Chữ mới`u{00a0}có NBSP`n"
 Check 'NBSP + dong ao cuoi -> doan dung' ([MS]::Seg($v8b,$v8b.Length,-1) -ceq "Chữ mới`u{00a0}có NBSP")
+
+# 8b. [MANUAL-TAIL-SPACES] O dai, con tro o CUOI sau khoang trang kep / dau cau: khong bao gio ra 0 ky tu.
+$v8c=$pre+'Câu mới có lỗi chính tả sửa   .   '
+$s8c=[MS]::Seg($v8c,$v8c.Length,-1)
+Check 'duoi co khoang trang kep -> doan khac rong' ($s8c.Length -gt 0 -and $s8c.Length -le 1800)
+Check '  doan giu chu truoc dau cham' ($s8c.EndsWith('sửa   .') -and $s8c.Contains('lỗi chính tả'))
+$s8d=[MS]::Seg($v8c,-1,-1)
+Check 'caret -1 + khoang trang kep -> van khac rong' ($s8d.Length -gt 0 -and $s8d.EndsWith('sửa   .'))
+$v8e=$old+'Đoạn mới gõ sau cùng chưa sửa dấu   '
+$s8e=[MS]::Seg($v8e,$v8e.Length,-1)
+Check 'o ~10k ky tu, duoi chi toan khoang trang -> khong rong' ($s8e.Length -gt 0 -and $s8e.EndsWith('chưa sửa dấu'))
+Check '  doan <= 1800 va khong nuot ca o' ($s8e.Length -le 1800 -and $s8e.Length -lt $v8e.Length)
 
 # 9. Thay doan (ManualPlan/SegmentPlan): chi doi doan, giu van cu + phan go them.
 $seg=[MS]::Seg($v1,$v1.Length,$be)

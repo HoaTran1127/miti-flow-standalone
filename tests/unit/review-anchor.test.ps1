@@ -50,6 +50,7 @@ public class ValuePattern {
 }
 public class AutomationElement {
  public AutomationElement Current {get{return this;}} public bool IsPassword,IsEnabled=true;
+ public System.Windows.Rect BoundingRectangle = System.Windows.Rect.Empty;
  public ValuePattern p=new ValuePattern(); public string rid="field1";
  public bool rich,hybrid,mirror; public TextPattern t=new TextPattern();
  public bool TryGetCurrentPattern(object key,out object value){value=key==ValuePattern.Pattern?(object)p:t;return key==ValuePattern.Pattern?!rich||hybrid:rich;}
@@ -83,6 +84,16 @@ public class AnchorHarness {
   if(!el.t.ignoreWrite){el.t.value=el.t.value.Replace("draft",s);if(el.t.dropTail)el.t.value=el.t.value.TrimEnd('\n');}if(el.mirror)el.p.Value=el.t.value;return count;
  }
  static Dictionary<string,object> StateRaw(long t,long f,string rid){return new Dictionary<string,object>{{"fg",fgOk},{"focusOk",fgOk},{"isPassword",el.IsPassword},{"elevated",elevated}};}
+ // [AI-SHIMMER] Harness khong ve lop Shimmer: stub de nhanh "reviewreplace" bien dich duoc.
+ // Hieu ung that duoc kiem bang pin-compile + hybrid-shimmer.test.ps1.
+ struct RECT {public int left{get;set;} public int top{get;set;} public int right{get;set;} public int bottom{get;set;}}
+ static bool GetWindowRect(IntPtr h,out RECT r){r=new RECT();return false;}
+ static void ShimmerFlash(long top,long focus,string rid,System.Windows.Rect box,string value,int segAt,string segment){}
+ // [FIX-NO-STUCK-SELECTION] Mock cho cac helper that cua pin_worker ma nhanh review goi khi
+ // selection/paste that bai. Logic that nam o safety-pin.test.ps1 + pin-compile.
+ static void ReleaseModifiers(){}
+ static void CollapseCaret(TextPattern t,int offset){}
+ static void UnstickSelection(TextPattern t,TextRange[] original,int caretOffset){}
 '@
 $tail=@'
  public static void Check(string name){
@@ -246,7 +257,7 @@ $tail=@'
  }
 }
 '@
-Add-Type -TypeDefinition ($head+$slice+$tail)
+Add-Type -TypeDefinition ($head+$slice+$tail) -ReferencedAssemblies WindowsBase
 foreach($case in @('exact','delayed','capture-delayed','changed','duplicate-after-capture','rid','password','readonly','locked','gone','elevated','expired','rich','rich-changed','rich-selection','rich-readonly','rich-empty-value','rich-selection-wrong')) {
  [AnchorHarness]::Check($case); Write-Output ('PASS '+$case)
 }

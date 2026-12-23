@@ -507,29 +507,56 @@ body {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  min-height: 138px;
-  padding: 22px 24px;
+  min-height: clamp(174px, 19vw, 220px);
+  padding: 26px 4.2%;
   border-radius: var(--mt-radius);
   border: 1px solid rgba(255, 255, 255, 0.12);
-  background-size: cover;
+  background-color: #082d34;
+  background-repeat: no-repeat;
+  background-size: auto 130%;
   background-position: right center;
   color: #fff;
   overflow: hidden;
   box-shadow: var(--mt-shadow-sm);
 }
 
+.hero-transform { background-image: url(../../../assets/banners/banner-transform.jpg); background-size: auto 116%; }
+.hero-voice { background-image: url(../../../assets/banners/banner-dictation.jpg); }
+.hero-dictionary { background-image: url(../../../assets/banners/banner-dictionary.png); background-size: auto 110%; background-position: right 68%; }
 .hero-banner::before {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(90deg, rgba(11, 38, 44, 0.86) 0%, rgba(11, 38, 44, 0.55) 55%, rgba(11, 38, 44, 0.22) 100%);
+  background: linear-gradient(90deg, #082d34 0%, #082d34ed 33%, #082d3455 62%, transparent 82%);
   pointer-events: none;
 }
 
 .hero-banner > * { position: relative; z-index: 1; }
 
 .hero-title { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
-.hero-sub { margin-top: 6px; font-size: 13px; opacity: 0.84; max-width: 48ch; line-height: 1.5; }
+.hero-sub { margin: 7px 0 0; font-size: 13px; color: #d6e9e7; max-width: min(46ch, 52%); line-height: 1.55; text-wrap: balance; }
+.hero-banner .hero-title {
+  font: 400 clamp(27px, 3.1vw, 34px)/1.2 "Times New Roman", serif;
+  letter-spacing: -.02em; max-width: 65%; text-wrap: balance;
+}
+.hero-banner .hero-sub { font-size: clamp(14px, 1.45vw, 18px); color: #eef8f7; max-width: 64%; }
+.hero-guide {
+  margin-top: 24px; align-self: flex-start; background: white; color: #152f39;
+  font: 600 15px/1.35 "Segoe UI", sans-serif; border: 0; border-radius: 9px;
+  padding: 10px 17px; cursor: pointer;
+}
+.hero-guide:hover { background: #dcf8ef; }
+.hero-steps { line-height: 1.6; padding-left: 22px; }
+.hero-steps li + li { margin-top: 8px; }
+.hero-banner.is-collapsed {
+  min-height: 0; padding: 0; background: none; border: 0; box-shadow: none;
+  align-self: flex-end;
+}
+.hero-banner.is-collapsed::before, .hero-banner.is-collapsed > :not(.hero-close) { display: none; }
+.hero-banner.is-collapsed .hero-close {
+  position: static; width: auto; font-size: 12px; padding: 0 10px;
+  color: var(--miti-ink); background: var(--mt-metal-hi);
+}
 
 .hero-close {
   position: absolute;
@@ -540,8 +567,10 @@ body {
   width: 28px;
   height: 28px;
   border: 0;
-  border-radius: 8px;
-  background: rgba(0, 0, 0, 0.24);
+  border-radius: 50%;
+  background: rgba(80, 117, 102, 0.9);
+  font-size: 23px;
+  line-height: 1;
   color: rgba(255, 255, 255, 0.86);
   cursor: pointer;
   z-index: 2;

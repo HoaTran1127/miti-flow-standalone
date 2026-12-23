@@ -34,6 +34,8 @@
     let logs = { lines: [], total: 0 };
     let showAll = false;
     let version = '';
+    // [LAUNCH-AT-STARTUP] Trạng thái thật của Login Item trong Windows.
+    const startup = { enabled: false, known: false, busy: false, error: '' };
 
     // [FIX-WIRE-AISTATE] Ma loi THAT tu backend -> cau chu ro nghia. Truoc day UI in nguyen ma
     // (`gemini-http-400`) nen nguoi dung khong biet khoa sai hay mang loi.
@@ -59,11 +61,15 @@
     const museCard = el('section', { className: 'card', 'data-testid': 'miti-muse-card' });
     const geminiCard = el('section', { className: 'card', 'data-testid': 'miti-gemini-card' });
     const keyCard = el('section', { className: 'card', 'data-testid': 'miti-hotkeys-card' });
+    // [LAUNCH-AT-STARTUP] Công tắc chạy cùng Windows — trạng thái đọc thẳng từ Windows (Login Item),
+    // không phải từ file cấu hình trong %APPDATA% của bản trước.
+    const startupCard = el('section', { className: 'card', 'data-testid': 'miti-startup-card' });
     const logCard = el('section', { className: 'card', 'data-testid': 'miti-log-card' });
     stack.appendChild(aiCard);
     stack.appendChild(museCard);
     stack.appendChild(geminiCard);
     stack.appendChild(keyCard);
+    stack.appendChild(startupCard);
     stack.appendChild(logCard);
 
     window.MitiTopActions = window.MitiTopActions || {};
@@ -615,6 +621,52 @@
       paintAll();
     }
 
+    // ---------- Khởi động cùng Windows ----------
+    function paintStartup() {
+      clear(startupCard);
+      startupCard.appendChild(el('div', { className: 'card-head' },
+        el('div', null,
+          el('h2', { className: 'card-title' }, 'Khởi động cùng Windows'),
+          el('p', { className: 'card-sub' }, 'Bật thì MiTi Flow tự chạy khi đăng nhập Windows và thu về khay (không mở Cài đặt). Trạng thái đọc thẳng từ mục khởi động của Windows.')),
+        el('span', { className: 'status-chip ' + (startup.enabled ? 'ok' : '') },
+          startup.known ? (startup.enabled ? 'đang bật' : 'đang tắt') : 'chưa đọc được')
+      ));
+      startupCard.appendChild(el('label', { className: 'check-row' },
+        el('input', {
+          type: 'checkbox',
+          'data-testid': 'miti-launch-at-startup',
+          checked: startup.enabled,
+          disabled: startup.busy || !startup.known,
+          onChange: (e) => void toggleStartup(e.target.checked),
+        }),
+        el('span', null,
+          el('strong', null, 'Tự khởi động khi đăng nhập Windows'),
+          el('span', { className: 'check-note' }, 'Tắt ở đây là gỡ hẳn mục khởi động; không ghi vào dữ liệu cũ của bản trước.')
+        )
+      ));
+      if (startup.error) {
+        startupCard.appendChild(el('div', { className: 'banner warn', role: 'status', 'data-testid': 'miti-startup-error' }, startup.error));
+      }
+    }
+
+    async function toggleStartup(enabled) {
+      if (startup.busy) return;
+      startup.busy = true; startup.error = '';
+      paintStartup();
+      const r = await invoke('settings:setStartup', { enabled }).catch(() => null);
+      startup.busy = false;
+      if (r && r.ok) {
+        startup.enabled = !!r.enabled;
+        startup.known = true;
+        toast(r.enabled ? 'MiTi Flow sẽ tự khởi động cùng Windows.' : 'Đã tắt khởi động cùng Windows.');
+      } else {
+        startup.enabled = !enabled;
+        startup.error = 'Không đổi được mục khởi động (' + ((r && r.error) || 'không rõ') + ').';
+        toast(startup.error, true);
+      }
+      paintStartup();
+    }
+
     // ---------- Phím tắt ----------
     function paintKeys() {
       clear(keyCard);
@@ -715,11 +767,14 @@
     version = await invoke('app:getVersion').catch(() => '');
     const tail = await invoke('sys:logTail', { lines: 200 }).catch(() => null);
     if (tail && tail.ok) logs = tail;
+    const st = await invoke('settings:getStartup').catch(() => null);
+    if (st && st.ok) { startup.enabled = !!st.enabled; startup.known = true; }
 
     paintAi();
     paintMuse();
     paintGemini();
     paintKeys();
+    paintStartup();
     paintLog();
 
     return () => { alive = false; };

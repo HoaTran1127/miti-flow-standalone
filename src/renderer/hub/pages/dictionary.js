@@ -10,6 +10,12 @@
     clear(root);
     const stack = el('div', { className: 'page-stack', 'data-testid': 'miti-dictionary-page' });
     root.appendChild(stack);
+    stack.appendChild(window.MitiHub.pageBanner('dictionary', 'Có từ nào MiTi hay viết sai?',
+      'Lưu tên riêng và thuật ngữ theo cách bạn muốn viết.', [
+        'Chọn “+ Thêm cụm từ” trong Từ điển.',
+        'Nhập cách viết thường gặp và cách viết đúng mà bạn muốn dùng.',
+        'Chọn tự sửa nếu cần, rồi bấm “Thêm”.',
+      ]));
 
     let alive = true;
     let items = [];
@@ -29,7 +35,7 @@
     stack.appendChild(rescueCard);
     stack.appendChild(wordCard);
 
-    function tierLabel(t) { return t === 'auto' ? 'Tự sửa (auto)' : 'Chỉ gợi ý'; }
+    function tierLabel(t) { return t === 'auto' ? 'Tự sửa khi bấm Space' : 'Chỉ gợi ý'; }
 
     // ---------- Topbar ----------
     window.MitiTopActions = window.MitiTopActions || {};
@@ -49,7 +55,7 @@
       rescueCard.appendChild(el('div', { className: 'card-head' },
         el('div', null,
           el('h2', { className: 'card-title' }, 'Tự sửa khi gõ'),
-          el('p', { className: 'card-sub' }, 'Raw_Rescue viết lại cụm Telex sai thành tiếng Việt hợp lệ ngay trong ô nhập liệu. Từ điển quyết định cặp nào được tự áp dụng thay vì chỉ gợi ý.')),
+          el('p', { className: 'card-sub' }, 'Bấm Space khi gợi ý hiện để nhận, Esc để bỏ qua. Bấm Backspace ngay sau khi tự sửa để hoàn tác. MiTi học từ những lần bạn sửa lỗi trong một từ và từ các bản sửa AI.')),
         el('div', { className: 'row' },
           el('span', { className: 'status-chip ' + (typingDictOn ? 'ok' : '') }, typingDictOn ? 'từ điển đang bật' : 'từ điển đang tắt'),
           el('span', { className: 'status-chip ' + (rawRescueOn ? 'ok' : '') }, rawRescueOn ? 'Raw_Rescue bật' : 'Raw_Rescue tắt'),
@@ -60,6 +66,10 @@
         )
       ));
 
+      if (sync) rescueCard.appendChild(el('p', { className: 'card-sub' },
+        'Phiên này · Đã hiện ' + (sync.shown || 0) + ' · Nhận ' + (sync.accepted || 0) + ' · Bỏ qua (Esc) ' + (sync.dismissed || 0) +
+        ' · Tự sửa ' + (sync.autoApplied || 0) + ' · Hoàn tác ' + (sync.undone || 0) +
+        ' · Học từ sửa tay ' + (sync.manualLearned || 0) + ' · Học từ AI ' + (sync.aiLearned || 0)));
       rescueCard.appendChild(el('div', { className: 'stack-tight' },
         el('label', { className: 'check-row' },
           el('input', {
@@ -157,10 +167,27 @@
           style: { width: '100%' },
         });
         const starIn = el('input', { type: 'checkbox', checked: !!(existing && (existing.isStarred ?? existing.is_starred)) });
+        const hasRepl = !!String(replIn.value || '').trim();
+        const autoIn = el('input', { type: 'checkbox', checked: !isSnippet && hasRepl, disabled: isSnippet || !hasRepl });
+        let autoTouched = false;
+        autoIn.addEventListener('change', () => { autoTouched = true; });
+        const syncAutoToggle = () => {
+          const ok = !isSnippet && !!String(replIn.value || '').trim();
+          autoIn.disabled = !ok;
+          if (!ok) autoIn.checked = false;
+          else if (!autoTouched) autoIn.checked = true;
+        };
+        replIn.addEventListener('input', syncAutoToggle);
 
         wrap.appendChild(el('label', null, isSnippet ? 'Tên đoạn mã' : 'Cụm từ', phraseIn));
         wrap.appendChild(el('label', null, isSnippet ? 'Nội dung' : 'Thay bằng', replIn));
         wrap.appendChild(el('label', null, 'Ghi chú', noteIn));
+        if (!isSnippet) wrap.appendChild(el('label', { className: 'check-row' }, autoIn,
+          el('span', null,
+            el('strong', null, 'Tự sửa ngay khi bấm Space (auto)'),
+            el('span', { className: 'check-note' }, 'Điền đủ 2 vế thì mặc định bật: gõ "' + (phraseIn.value.trim() || 'từ sai') + '" rồi Space sẽ thay bằng "' + (replIn.value.trim() || 'bản đúng') + '". Bỏ trống "Thay bằng" thì chỉ là hotword gợi ý.')
+          )
+        ));
         wrap.appendChild(el('label', { className: 'check-row' }, starIn,
           el('span', null,
             el('strong', null, 'Ưu tiên trong hotword'),
@@ -184,12 +211,17 @@
                 isSnippet: !!isSnippet,
                 manualEntry: true,
                 isStarred: starIn.checked,
+                autoPair: !isSnippet && autoIn.checked,
               };
               if (existing && existing.id) payload.id = existing.id;
               if (noteIn.value.trim()) payload.note = noteIn.value.trim();
               const r = await invoke('dict:upsert', payload);
               if (r && r.error) { msgSlot.textContent = 'Chưa lưu được: ' + r.error; return; }
-              toast(isNew ? 'Đã thêm "' + phrase + '".' : 'Đã cập nhật "' + phrase + '".');
+              if (r && r.pairError) {
+                toast('Đã lưu "' + phrase + '" nhưng chưa bật tự sửa được: cặp chỉ hỗ trợ chữ (tối đa 2 từ), không chứa số/ký hiệu.', true);
+              } else {
+                toast(isNew ? 'Đã thêm "' + phrase + '".' : 'Đã cập nhật "' + phrase + '".');
+              }
               close();
               await reload();
             },
@@ -309,13 +341,25 @@
               ),
               el('div', { className: 'row' },
                 el('button', {
-                  type: 'button', className: 'btn', title: 'Ưu tiên trong hotword',
+                  type: 'button', className: 'btn', title: 'Ưu tiên trong hotword (gợi ý cho Whisper), không phải tự sửa',
                   onClick: async () => {
                     const r = await invoke('dict:star', { id: item.id, isStarred: !starred });
                     if (r && r.ok) await reload();
                     else toast('Chưa đổi được ưu tiên.', true);
                   },
-                }, starred ? '★' : '☆'),
+                }, (starred ? '★' : '☆') + ' Ưu tiên'),
+                repl && el('button', {
+                  type: 'button',
+                  className: 'btn' + (p.tier === 'auto' ? ' primary' : ''),
+                  'data-testid': 'miti-dict-auto',
+                  title: p.tier === 'auto' ? 'Đang tự sửa khi bấm Space — bấm để chuyển về chỉ gợi ý' : 'Bật tự sửa ngay khi bấm Space (đồng bộ xuống bộ gõ ngay)',
+                  onClick: async () => {
+                    const want = p.tier !== 'auto';
+                    const r = await invoke('dict:autoPair', { id: item.id, on: want });
+                    if (r && r.ok) { toast(want ? 'Đã bật tự sửa "' + phrase + ' → ' + repl + '".' : 'Đã chuyển "' + phrase + '" về chỉ gợi ý.'); await reload(); }
+                    else toast(r && r.error === 'no-replacement' ? 'Mục này chưa có "Thay bằng".' : 'Chưa đổi được chế độ tự sửa.', true);
+                  },
+                }, p.tier === 'auto' ? 'Đang tự sửa' : 'Bật tự sửa'),
                 el('button', { type: 'button', className: 'btn', onClick: () => openEditor(item, false) }, 'Sửa'),
                 el('button', {
                   type: 'button', className: 'btn danger',

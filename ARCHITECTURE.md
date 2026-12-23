@@ -282,21 +282,21 @@ Triggered by Tray Quit, `--quit-app`, or `app.quit()`:
 
 ---
 
-## 7. Muse HTTP Renew/Wake & Gemini Cold-Start Fast-Lane
+## 7. Muse connection and Gemini fallback
 
 1. **`museHttpRenewAndWake({ wake, force })`**:
    - Guarded immediately by `if (accIsPrivate()) return { ok: false, reason: 'private' }` and `provider === 'muse'`.
    - Reads cookies from `session.fromPartition('persist:muse')` (`https://muse.ai`, requires `hatch_sess`).
    - Sends `GET https://muse.ai/api/session?vm_state=live` with Chrome headers; applies any rotated `Set-Cookie` headers back into `persist:muse` (`museApplyRotatedCookies`).
    - Parses `vm_state` and `vm_id`. If `wake && status === 'assigned' && vm_id && vmState !== 'RUNNING' && vmState !== 'DISABLED'`, sends `POST https://muse.ai/api/hatch/vm/wake` (rotating cookies again) and re-polls `GET /api/session?vm_state=live`.
-   - **25-minute background timer** (`25 * 60000 ms`) runs `museHttpRenewAndWake({ wake: false })` only when `!accIsPrivate() && provider === 'muse'`.
+   - Every five minutes, the timer checks whether typing was active within ten minutes. With Muse selected outside private mode, it warms a disconnected session or renews the active session. Idle renewal runs at most once per 25 minutes.
 2. **`isMuseReady()`**:
    - Returns `true` **ONLY** when `!accIsPrivate() && museVmState === 'RUNNING' && !!museNoiseBridge?.isReady?.()`.
    - Warm turns go straight through `museNoiseBridge` (`muse-noise-worker.py`), skipping the hidden Muse Web DOM window completely.
-3. **Gemini Cold-Start Fast-Lane (`museColdStartRoute`)**:
+3. **Muse priority and Gemini fallback (`museColdStartRoute`)**:
    - Active when `provider === 'muse' && !accIsPrivate() && !isMuseReady() && museNoiseEnabled() && hasColdStartGeminiKey(config)`.
-   - Triggers `museColdStartWake()` asynchronously (`museHttpRenewAndWake({ wake: true })` -> wait `noiseChain` / `askMuseNoise(null)`) while **immediately** executing `gemini()` (`coldStartGeminiConfig(config)`) so the user gets sub-2s correction (`onEngine('Gemini', 'Muse đang khởi động')`).
-   - If Gemini fails, waits within a 45s total budget for `wake` + `muse()` without Web DOM fallback.
+   - Typing, microphone startup and the first correction share one warm-up. A cold correction waits up to 3.5 seconds for Muse before using a configured Gemini fallback. The default Noise idle timeout is 15 minutes.
+   - After Gemini fails, the wait for a Noise-only retry uses the remaining portion of a 20-second budget measured from the start of the correction.
 
 ---
 

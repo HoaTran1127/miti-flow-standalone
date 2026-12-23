@@ -49,6 +49,10 @@ REPETITION_PENALTY = 1.0
 PEAK_MIN = 0.027
 FRAME_DB = -45.0
 FRAME_MIN = 0.10
+# [ASR-GATE-2] Bam mic khong noi gi (hoac chi mot tieng "cach") khong duoc giai ma: dai < 250 ms hoac
+# RMS < -42 dBFS -> tra rong ngay. Cung bo nguong voi backend.js asrSilenceGate de hai noi khong lech nhau.
+MIN_SECS = 0.25
+RMS_MIN = 0.008
 # Chuan hoa dinh (chi khuech dai len, khong ha) cho am da qua cong.
 NORM_PEAK = 0.6
 # Nguoi noi that: <= 4,2 tu/s va <= 8,1 token/s (100 luot that). Vuot 6 tu/s = vong lap.
@@ -63,6 +67,7 @@ def audio_gate(audio, frame=320):
     if not len(audio):
         return False, 0.0, 0.0
     pk = float(np.max(np.abs(audio)))
+    rms = float(np.sqrt(np.mean(np.square(audio, dtype=np.float64))))
     n = len(audio) // frame
     if n:
         fr = audio[:n * frame].reshape(n, frame).astype(np.float64)
@@ -70,7 +75,10 @@ def audio_gate(audio, frame=320):
         frac = float(np.mean(db > FRAME_DB))
     else:
         frac = 0.0
-    return (pk >= PEAK_MIN and frac >= FRAME_MIN), pk, frac
+    # [ASR-GATE-2] them do dai >= 250 ms va RMS >= -42 dBFS: mot tieng click/tap mic cua 80-200 ms co the
+    # vuot dinh nhung khong the la cau noi; RMS chan nen u (hum) dang deu ma Whisper van "bia" chu.
+    passed = (len(audio) >= int(MIN_SECS * 16000) and rms >= RMS_MIN and pk >= PEAK_MIN and frac >= FRAME_MIN)
+    return passed, pk, frac
 
 
 def max_tokens_for(model, audio, prompt):
@@ -144,6 +152,7 @@ def degenerate(s):
 
 
 def run(model, audio, lang, prompt="", deadline=None):
+    global _LAST_NSP
     # temperature=0 co dinh (LAB-NOTES ACC-ASRFIX F1): mac dinh faster-whisper giai ma lai toi 6 nhiet do
     # khi avg_logprob < -1 -> luot that cua thay 16-23 s; temperature 0 cho CER bang het, 0/81 luot > 6 s.
     segs, info = model.transcribe(
@@ -156,14 +165,20 @@ def run(model, audio, lang, prompt="", deadline=None):
         temperature=0.0,
         no_repeat_ngram_size=NO_REPEAT_NGRAM,
         repetition_penalty=REPETITION_PENALTY,
+        # [ASR-HALLUC] mac dinh cua faster-whisper (0,6 / -1,0) nay ghi ro: segment "khong co tieng noi"
+        # bi bo, khong lay lam cau de dan.
+        no_speech_threshold=0.6,
+        log_prob_threshold=-1.0,
         max_new_tokens=max_tokens_for(model, audio, prompt),
     )
     # Exhaust the primary decode: the 11s budget only limits optional retries.
     # A prefix must never masquerade as a complete long dictation. Backend watchdog handles a stuck worker.
-    out, lps, truncated = [], [], False
+    out, lps, nsps, truncated = [], [], [], False
     for seg in segs:
         out.append(seg.text.strip())
         lps.append(seg.avg_logprob)
+        nsps.append(float(getattr(seg, "no_speech_prob", 0.0) or 0.0))
+    _LAST_NSP = max(nsps) if nsps else 0.0
     text = " ".join(x for x in out if x).strip()
     lp = float(np.mean(lps)) if lps else None
     return text, info, lp, truncated
@@ -247,7 +262,8 @@ def main(no_tiny=False):
                 print(json.dumps({"id": rid, "text": "", "lang": req_lang or "", "prob": 0.0,
                                   "ms": int((time.time() - t) * 1000), "engine": "gate", "escalated": False,
                                   "relanged": "", "loopfix": False, "lp": None, "truncated": False,
-                                  "gate": "peak %.4f frames %.3f" % (peak, frac), "ram_mb": resident_mb()},
+                                  "nsp": 0.0,
+                                  "gate": "peak %.4f frames %.3f dur %.0fms" % (peak, frac, dur_s * 1000), "ram_mb": resident_mb()},
                                  ensure_ascii=False), flush=True)
                 continue
             if 0 < peak < NORM_PEAK:
@@ -354,6 +370,7 @@ def main(no_tiny=False):
                 "loopfix": loopfix,
                 "lp": round(lp, 3) if lp is not None else None,
                 "truncated": truncated,
+                "nsp": round(_LAST_NSP, 3),
                 "ram_mb": resident_mb(),
             }
         except Exception as e:
@@ -362,6 +379,8 @@ def main(no_tiny=False):
 
 
 _WhisperModel = None
+# [ASR-HALLUC] no_speech_prob lon nhat cua lan giai ma gan nhat (max qua cac segment) -> backend loc cau bia.
+_LAST_NSP = 0.0
 
 
 def physical_cores():

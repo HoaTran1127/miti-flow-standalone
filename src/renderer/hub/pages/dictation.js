@@ -93,6 +93,27 @@
     }
 
     // ---------- History / Scratchpad ----------
+    // [HIST-CLEAR] "Xóa tất cả" nằm ngay đầu danh sách; xác nhận trong hộp thoại rồi gọi IPC deleteAll.
+    function confirmClearAll() {
+      openModal((box, closeModal) => {
+        box.appendChild(el('h3', { className: 'card-title' }, 'Xóa tất cả lịch sử?'));
+        box.appendChild(el('p', { className: 'muted' },
+          'Toàn bộ bản ghi chữ trong miti.sqlite sẽ bị xoá. Không hoàn tác được.'));
+        box.appendChild(el('div', { className: 'row', style: { justifyContent: 'flex-end' } },
+          el('button', { type: 'button', className: 'btn', onClick: closeModal }, 'Hủy'),
+          el('button', {
+            type: 'button', className: 'btn danger',
+            'data-testid': 'miti-history-clear-confirm',
+            onClick: async () => {
+              const r = await invoke('history:deleteAll', {}).catch(() => null);
+              closeModal();
+              toast(r && r.ok ? 'Đã xóa toàn bộ lịch sử.' : 'Chưa xóa được lịch sử.', !(r && r.ok));
+              await reload();
+            },
+          }, 'Xóa tất cả')));
+      });
+    }
+
     function paintHist() {
       clear(histCard);
       const rows = (st && st.history) || [];
@@ -103,9 +124,14 @@
           el('p', { className: 'card-sub' },
             subTab === 'scratchpad'
               ? 'Ghi chú nhanh, tự lưu cục bộ trong trình duyệt. Không đồng bộ ra ngoài.'
-              : 'Lưu trong miti.sqlite. Âm thanh giữ 14 ngày; nội dung chữ giữ lâu dài.')
+              : 'Lưu trong miti.sqlite — tối đa 30 mục gần nhất, không lưu âm thanh.')
         ),
         el('div', { className: 'row' },
+          subTab !== 'scratchpad' && rows.length > 0 && el('button', {
+            type: 'button', className: 'btn danger',
+            'data-testid': 'miti-history-clear-all',
+            onClick: () => confirmClearAll(),
+          }, 'Xóa tất cả'),
           subTab !== 'scratchpad' && el('button', {
             type: 'button', className: 'btn',
             'data-testid': 'miti-import-legacy',
@@ -207,7 +233,7 @@
                   type: 'button', className: 'btn',
                   onClick: () => navigator.clipboard.writeText(text).then(() => toast('Đã sao chép.')).catch(() => toast('Không sao chép được.', true)),
                 }, 'Sao chép'),
-                el('button', { type: 'button', className: 'btn', onClick: () => openVerbatim(item) }, 'Nghe lại'),
+                item.hasAudio && el('button', { type: 'button', className: 'btn', onClick: () => openVerbatim(item) }, 'Nghe lại'),
                 el('button', {
                   type: 'button', className: 'btn danger',
                   onClick: async () => { await invoke('history:delete', { transcriptEntityId: item.transcriptEntityId }); toast('Đã xoá.'); await reload(); },
@@ -372,7 +398,7 @@
             } else if (raw && raw.data) bytes = new Uint8Array(raw.data);
           } catch { bytes = null; }
           if (!bytes || bytes.length < 44) {
-            audioSlot.textContent = 'MiTi không còn âm thanh của dòng này (quá 14 ngày) nên không lưu được nhãn.';
+            audioSlot.textContent = 'MiTi không còn âm thanh của dòng này nên không lưu được nhãn.';
             saveBtn.disabled = true;
             return;
           }

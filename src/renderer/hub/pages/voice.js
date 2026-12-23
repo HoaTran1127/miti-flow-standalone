@@ -9,6 +9,12 @@
     clear(root);
     const stack = el('div', { className: 'page-stack', 'data-testid': 'miti-voice-page' });
     root.appendChild(stack);
+    stack.appendChild(window.MitiHub.pageBanner('voice', 'Làm việc giữa nhiều người?',
+      'Chỉnh micro để MiTi nghe rõ ngay cả khi bạn nói khẽ.', [
+        'Trong mục Micrô & mức âm, chọn micro gần bạn nhất.',
+        'Bấm “Đo 3 giây” và đọc một câu ở âm lượng bạn thường dùng.',
+        'Nếu mức âm quá thấp, đưa micro gần hơn rồi đo lại.',
+      ]));
 
     let alive = true;
     let offLevel = null;

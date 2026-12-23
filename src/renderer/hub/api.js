@@ -111,7 +111,46 @@
     return Number(n || 0).toLocaleString('vi-VN');
   }
 
+  function pageBanner(key, title, subtitle, steps) {
+    const pref = 'mitiBanner' + key[0].toUpperCase() + key.slice(1) + 'Closed';
+    let closed = false;
+    try { closed = localStorage.getItem(pref) === '1'; } catch {}
+    const banner = el('section', {
+      className: 'hero-banner hero-' + key,
+      'data-testid': 'miti-' + key + '-banner',
+      'aria-label': title,
+    });
+    const toggle = el('button', {
+      type: 'button', className: 'hero-close',
+      onClick: () => {
+        closed = !closed;
+        try { localStorage.setItem(pref, closed ? '1' : '0'); } catch {}
+        update();
+      },
+    });
+    function update() {
+      banner.classList.toggle('is-collapsed', closed);
+      toggle.textContent = closed ? 'Hiện ảnh bìa' : '×';
+      toggle.title = closed ? 'Hiện ảnh bìa' : 'Thu gọn ảnh bìa';
+      toggle.setAttribute('aria-label', toggle.title + ' ' + title);
+      toggle.setAttribute('aria-expanded', String(!closed));
+    }
+    const guide = el('button', {
+      type: 'button', className: 'hero-guide', 'aria-haspopup': 'dialog',
+      onClick: () => openModal((box, close) => {
+        box.append(el('h2', { className: 'card-title' }, title),
+          el('ol', { className: 'hero-steps' }, ...steps.map(step => el('li', null, step))),
+          el('button', { type: 'button', className: 'btn primary', onClick: close }, 'Đã hiểu'));
+      }),
+    }, 'Hướng dẫn tôi');
+    banner.append(el('h2', { className: 'hero-title' }, title),
+      el('p', { className: 'hero-sub' }, subtitle), guide, toggle);
+    update();
+    return banner;
+  }
+
   window.MitiHub = {
+    pageBanner,
     invoke: ipcInvoke,
     on: ipcOn,
     museOp,

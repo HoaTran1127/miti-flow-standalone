@@ -26,6 +26,9 @@ const INVOKE_CHANNELS = new Set([
   'settings:setShortcuts',
   'settings:getAudioDevices',
   'settings:setAudioDevice',
+  // [LAUNCH-AT-STARTUP] Đọc/ghi mục khởi động cùng Windows (Login Item thật, không phải file cũ).
+  'settings:getStartup',
+  'settings:setStartup',
   'app:openMuse',
   'app:toggleMonitor',
   'app:openExternal',
